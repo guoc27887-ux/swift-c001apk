@@ -1,5 +1,3 @@
-import ObjectiveC
-import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -9,34 +7,40 @@ import UIKit
 // Original project © AsrielXuwu, licensed under AGPL-3.0; this backport
 // keeps the same license and attribution.
 //
-// Telegram's iOS client solves the same problem with a `LegacyGlassView`:
-// on systems without UIGlassEffect it captures the content behind a control
-// with a private `CABackdropLayer`, blurs it with a private `CAFilter`
-// gaussian blur, and warps it slightly with a private `CAMeshTransform` to
-// fake the lens refraction of real Liquid Glass. This component mirrors that
-// architecture:
+// The first backport build mimicked Telegram's LegacyGlassView
+// (CABackdropLayer + private CAFilter blur + CAMeshTransform warp). On a
+// real iOS 18 device that stack rendered too transparent: the private
+// backdrop path did not take effect reliably, leaving little more than a
+// tint wash, so text behind the glass stayed legible.
 //
-//   * Backdrop sampling: `CABackdropLayer` (private QuartzCore class),
-//     resolved at runtime via NSClassFromString. If the class is missing,
-//     or its blur filter cannot be configured safely, the view falls back
-//     to a public `UIVisualEffectView` with `.systemUltraThinMaterial`,
-//     which is visually almost identical.
-//   * Blur: `CAFilter` "gaussianBlur", created through the Objective-C
-//     runtime. The filter's supported attributes are probed through its
-//     `attributes` dictionary before any KVC write happens, so a missing
-//     `inputRadius` key can never raise NSUnknownKeyException — the code
-//     simply falls back to the UIVisualEffectView path instead.
-//   * Refraction warp: `CAMeshTransform` (private QuartzCore class),
-//     built through its runtime factory IMP and assigned to the backdrop
-//     layer's private `meshTransform` property (probed with
-//     `responds(to:)` first). A 4×4 grid keeps interior vertices identity
-//     and pulls edge vertices slightly toward the center, which magnifies
-//     the backdrop in the middle and compresses it at the rim — a subtle
-//     lens feel. If any step is unavailable the warp is skipped entirely;
-//     blur + tint + rim light still render. It is never a crash point.
-//   * Rim light / specular: drawn in SwiftUI with a CAShapeLayer-equivalent
-//     gradient stroke and a top-down white gradient wash, matching the
-//     highlight behaviour of `.legacyGlass(.regular)`.
+// This build replaces the foundation with the four-layer recipe that
+// huami's XHSNative tweak uses to fake Liquid Glass below iOS 26 — all
+// public API, assembled in `LegacyGlassBackdropUIView`:
+//
+//   1. Real blur base: a `UIVisualEffectView` with
+//      `UIBlurEffect(style: .systemUltraThinMaterial)`. Its intensity is
+//      dialled with a paused `UIViewPropertyAnimator`: the animator's
+//      animation installs the blur effect and `fractionComplete` is left
+//      scrubbed at a fixed progress, so the blur stays parked at that
+//      concentration (XHSNative exposes this as its "blur strength"
+//      setting; here it is a fixed, deliberately thick value). If the
+//      animator trick ever fails to install an effect, the code falls
+//      back to the full-strength effect — the glass can never end up
+//      with no blur at all.
+//   2. Translucent fill: a plain view with a dynamic (light/dark) solid
+//      colour over the blur, controlling body and tone of the glass.
+//      The style's `tint` is composited as one more translucent layer
+//      above the fill, with the tint colour's own alpha.
+//   3. Pre-rendered highlight textures: the bright refractive rim and
+//      the soft inner shadow are NOT computed live. Two images are drawn
+//      once with CoreGraphics, cached, and stretched over the control
+//      with `resizableImage(withCapInsets:)` nine-patching — the eye
+//      reads the painted edge as refraction. This replaces the old
+//      CAMeshTransform warp entirely; no private API remains.
+//   4. Edge fade: where a bar's glass meets scrolling content, the
+//      `scrollEdgeEffectStyle` shim below paints a gradient from the
+//      page background colour to transparent at the scroll edge, so
+//      content visually melts into the background under the bar.
 //
 // Known approximations versus real iOS 26 glass:
 //   * `LegacyGlassContainer` does not blend the shapes of neighbouring
@@ -47,9 +51,12 @@ import UIKit
 //     no press-state animation (iOS 26 scales/brightens interactive glass
 //     while pressed; a background modifier cannot observe the enclosing
 //     button's pressed state).
-//   * The mesh warp is static, not touch-reactive like the iOS 26 lens.
+//   * The edge fade is a colour gradient, not iOS 26's live blur fade;
+//     it assumes the page background is `systemGroupedBackground`, which
+//     is what the app's pages use (in dark mode that colour is black,
+//     matching the app's OLED pure-black pages too).
 
-// MARK: - Style value (mirrors the used subset of SwiftUI.GlassEffect)
+// MARK: - Style value (mirrors the used subset of SwiftUI.Glass)
 
 public struct LegacyGlassStyle {
     public var tint: Color?
@@ -79,242 +86,295 @@ public struct LegacyGlassStyle {
     }
 }
 
-// MARK: - Backdrop host view (CABackdropLayer with UIVisualEffectView fallback)
+// MARK: - Pre-rendered rim / shadow textures (layer 3)
+
+/// The rim and inner-shadow images are drawn once, cached, and stretched
+/// over each control with nine-patch cap insets. The drawn corner radius
+/// equals the cap inset, so capsule/circle/rounded-rect clips all pick up
+/// a continuous bright rim and a soft dark inner edge.
+@MainActor
+private enum LegacyGlassTextureCache {
+    /// Side length of the source textures; cap insets are half minus one,
+    /// leaving a 2×2 stretchable centre.
+    static let textureSide: CGFloat = 48
+    static var capInset: CGFloat { textureSide / 2 - 1 }
+
+    static let rimLight: UIImage = makeRimImage(dark: false)
+    static let rimDark: UIImage = makeRimImage(dark: true)
+    static let shadowLight: UIImage = makeShadowImage(dark: false)
+    static let shadowDark: UIImage = makeShadowImage(dark: true)
+
+    static func rim(dark: Bool) -> UIImage { dark ? rimDark : rimLight }
+    static func shadow(dark: Bool) -> UIImage { dark ? shadowDark : shadowLight }
+
+    private static func makeRimImage(dark: Bool) -> UIImage {
+        let size = CGSize(width: textureSide, height: textureSide)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { context in
+            let cg = context.cgContext
+            let rect = CGRect(origin: .zero, size: size)
+            let radius = capInset
+            let clipPath = UIBezierPath(roundedRect: rect, cornerRadius: radius)
+
+            // Top sheen wash: bright at the top edge, gone by mid-height.
+            // The gradient lives inside the top cap region, so the
+            // nine-patch stretch never smears it.
+            cg.saveGState()
+            clipPath.addClip()
+            let wash = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    UIColor.white.withAlphaComponent(dark ? 0.10 : 0.18).cgColor,
+                    UIColor.white.withAlphaComponent(0).cgColor
+                ] as CFArray,
+                locations: [0, 0.55]
+            )!
+            cg.drawLinearGradient(
+                wash,
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: 0, y: size.height),
+                options: []
+            )
+            cg.restoreGState()
+
+            // Rim stroke: clip to the stroked outline of the rounded rect
+            // and fill it with a vertical gradient — strong at the top,
+            // softer at the bottom, like light catching a lens edge.
+            let strokePath = UIBezierPath(
+                roundedRect: rect.insetBy(dx: 1, dy: 1),
+                cornerRadius: radius - 1
+            )
+            cg.saveGState()
+            let strokedOutline = strokePath.cgPath.copy(
+                strokingWithWidth: 2,
+                lineCap: .round,
+                lineJoin: .round,
+                miterLimit: 10
+            )
+            cg.addPath(strokedOutline)
+            cg.clip()
+            let rim = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    UIColor.white.withAlphaComponent(dark ? 0.55 : 0.95).cgColor,
+                    UIColor.white.withAlphaComponent(dark ? 0.22 : 0.45).cgColor,
+                    UIColor.white.withAlphaComponent(dark ? 0.12 : 0.28).cgColor
+                ] as CFArray,
+                locations: [0, 0.5, 1]
+            )!
+            cg.drawLinearGradient(
+                rim,
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: 0, y: size.height),
+                options: []
+            )
+            cg.restoreGState()
+        }
+        return image.resizableImage(
+            withCapInsets: UIEdgeInsets(
+                top: capInset, left: capInset, bottom: capInset, right: capInset
+            ),
+            resizingMode: .stretch
+        )
+    }
+
+    private static func makeShadowImage(dark: Bool) -> UIImage {
+        let size = CGSize(width: textureSide, height: textureSide)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { context in
+            let cg = context.cgContext
+            let rect = CGRect(origin: .zero, size: size)
+            let clipPath = UIBezierPath(roundedRect: rect, cornerRadius: capInset)
+            cg.saveGState()
+            clipPath.addClip()
+
+            // Inset shadow as four edge gradients. Each gradient is
+            // shorter than the cap inset on its side, so stretching the
+            // centre never distorts the falloff.
+            func edgeGradient(alpha: CGFloat) -> CGGradient {
+                CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [
+                        UIColor.black.withAlphaComponent(alpha).cgColor,
+                        UIColor.black.withAlphaComponent(0).cgColor
+                    ] as CFArray,
+                    locations: [0, 1]
+                )!
+            }
+            // Top edge (falls downward).
+            cg.drawLinearGradient(
+                edgeGradient(alpha: dark ? 0.30 : 0.14),
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: 0, y: 10),
+                options: []
+            )
+            // Bottom edge (rises upward, slightly stronger — the glass
+            // appears to sit on the content below it).
+            cg.drawLinearGradient(
+                edgeGradient(alpha: dark ? 0.38 : 0.18),
+                start: CGPoint(x: 0, y: size.height),
+                end: CGPoint(x: 0, y: size.height - 12),
+                options: []
+            )
+            // Leading / trailing edges (gentler).
+            cg.drawLinearGradient(
+                edgeGradient(alpha: dark ? 0.22 : 0.10),
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: 9, y: 0),
+                options: []
+            )
+            cg.drawLinearGradient(
+                edgeGradient(alpha: dark ? 0.22 : 0.10),
+                start: CGPoint(x: size.width, y: 0),
+                end: CGPoint(x: size.width - 9, y: 0),
+                options: []
+            )
+            cg.restoreGState()
+        }
+        return image.resizableImage(
+            withCapInsets: UIEdgeInsets(
+                top: capInset, left: capInset, bottom: capInset, right: capInset
+            ),
+            resizingMode: .stretch
+        )
+    }
+}
+
+// MARK: - Backdrop host view (four-layer stack)
 
 public final class LegacyGlassBackdropUIView: UIView {
-    /// True when the private CABackdropLayer path is live; false when the
-    /// public UIVisualEffectView fallback is in use.
-    public private(set) var usesBackdropLayer = false
-    private var fallbackBlurView: UIVisualEffectView?
+    /// Blur concentration the paused animator is scrubbed to. Deliberately
+    /// thick: content behind the glass should read as shapes, not text.
+    public static let blurIntensity: CGFloat = 0.7
 
-    public override class var layerClass: AnyClass {
-        // Resolve the private backdrop layer class at runtime; fall back to
-        // a plain CALayer (plus a UIVisualEffectView subview) when absent.
-        if let backdropClass = NSClassFromString("CABackdropLayer") {
-            return backdropClass
-        }
-        return CALayer.self
+    // Layer 1: animator-controlled real blur.
+    private let blurView = UIVisualEffectView(effect: nil)
+    private var blurAnimator: UIViewPropertyAnimator?
+    private var blurConfigured = false
+
+    // Layer 2: translucent fill + style tint.
+    private let fillView = UIView()
+    private let tintView = UIView()
+
+    // Layer 3: pre-rendered textures.
+    private let shadowImageView = UIImageView()
+    private let rimImageView = UIImageView()
+
+    /// The style tint, composited above the fill with its own alpha
+    /// (mirrors `Glass.tint(_:)` semantics).
+    public var overlayTintColor: UIColor? {
+        didSet { tintView.backgroundColor = overlayTintColor }
     }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        configureBackdrop()
+        configureLayers()
     }
 
     public required init?(coder: NSCoder) {
         super.init(coder: coder)
-        configureBackdrop()
+        configureLayers()
     }
 
-    private func configureBackdrop() {
+    private func configureLayers() {
         backgroundColor = .clear
         isOpaque = false
 
-        let isBackdropLayer: Bool = {
-            guard let backdropClass = NSClassFromString("CABackdropLayer") else { return false }
-            return layer.isKind(of: backdropClass)
-        }()
-
-        if isBackdropLayer, let blurFilter = Self.makeGaussianBlurFilter(radius: 20) {
-            layer.filters = [blurFilter]
-            usesBackdropLayer = true
-            // Best-effort lens warp; silently skipped when unavailable.
-            Self.applyLensWarp(to: layer)
-            return
-        }
-
-        // Public fallback: system ultra-thin material blur. If the layer is
-        // a raw (unfiltered) CABackdropLayer it simply sits underneath and
-        // the effect view blurs everything below it, including that layer.
-        let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
         blurView.frame = bounds
         blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         blurView.isUserInteractionEnabled = false
         addSubview(blurView)
-        fallbackBlurView = blurView
-    }
 
-    // MARK: CAFilter gaussian blur (private API, runtime-probed)
-
-    @MainActor
-    private static func makeGaussianBlurFilter(radius: Double) -> NSObject? {
-        guard let filterClass = NSClassFromString("CAFilter") as? NSObject.Type else {
-            return nil
-        }
-        let createSelector = NSSelectorFromString("filterWithName:")
-        guard filterClass.responds(to: createSelector),
-              let filter = filterClass.perform(createSelector, with: "gaussianBlur")?
-                  .takeUnretainedValue() as? NSObject
-        else {
-            return nil
-        }
-
-        // Probe the filter's attribute table before writing through KVC:
-        // setting an unsupported key on CAFilter would raise, so when the
-        // probe cannot confirm `inputRadius` we bail out to the fallback.
-        let attributesSelector = NSSelectorFromString("attributes")
-        guard filter.responds(to: attributesSelector),
-              let attributes = filter.perform(attributesSelector)?
-                  .takeUnretainedValue() as? NSDictionary,
-              attributes.object(forKey: "inputRadius") != nil
-        else {
-            return nil
-        }
-        filter.setValue(NSNumber(value: radius), forKey: "inputRadius")
-        if attributes.object(forKey: "inputNormalizeEdges") != nil {
-            // Avoid darkened rims where the blur kernel runs off the edge.
-            filter.setValue(NSNumber(value: true), forKey: "inputNormalizeEdges")
-        }
-        return filter
-    }
-
-    // MARK: CAMeshTransform lens warp (private API, runtime-probed)
-
-    /// Layout mirrors the private QuartzCore structs (see Bartosz
-    /// Ciechanowski's CAMeshTransform reverse-engineering notes):
-    /// CAMeshVertex { CGPoint from; CAPoint3D to; } — 5 CGFloats.
-    private struct MeshVertex {
-        var fromX: CGFloat
-        var fromY: CGFloat
-        var toX: CGFloat
-        var toY: CGFloat
-        var toZ: CGFloat
-    }
-
-    /// CAMeshFace { unsigned int indices[4]; float w[4]; } — 32 bytes.
-    private struct MeshFace {
-        var index0: UInt32
-        var index1: UInt32
-        var index2: UInt32
-        var index3: UInt32
-        var weight0: Float
-        var weight1: Float
-        var weight2: Float
-        var weight3: Float
-    }
-
-    @MainActor
-    private static func applyLensWarp(to layer: CALayer) {
-        let setter = NSSelectorFromString("setMeshTransform:")
-        guard layer.responds(to: setter),
-              let transform = makeLensMeshTransform()
-        else {
-            return
-        }
-        layer.setValue(transform, forKey: "meshTransform")
-    }
-
-    @MainActor
-    private static func makeLensMeshTransform() -> AnyObject? {
-        guard let meshClass = NSClassFromString("CAMeshTransform") else {
-            return nil
-        }
-        let selector = NSSelectorFromString(
-            "meshTransformWithVertexCount:vertices:faceCount:faces:depthNormalization:"
-        )
-        guard let method = class_getClassMethod(meshClass, selector) else {
-            return nil
-        }
-        let implementation = method_getImplementation(method)
-        // NOTE: every object/pointer argument goes through raw pointers —
-        // @convention(c) signatures cannot carry ARC object types
-        // (NSString?/AnyObject? returns are not representable), so the
-        // class, the struct buffers and the result are passed untyped and
-        // re-wrapped with Unmanaged on the way out. The depth-normalization
-        // argument is nil: with all z == 0 its value is moot.
-        typealias MeshFactory = @convention(c) (
-            UnsafeMutableRawPointer,
-            Selector,
-            UInt,
-            UnsafeMutableRawPointer,
-            UInt,
-            UnsafeMutableRawPointer,
-            UnsafeMutableRawPointer?
-        ) -> UnsafeMutableRawPointer?
-        let factory: MeshFactory = unsafeBitCast(implementation, to: MeshFactory.self)
-
-        // 4×4 grid in unit space. Interior vertices stay identity; border
-        // vertices are pulled ~3.5% toward the center so the sampled
-        // backdrop magnifies gently in the middle — the static equivalent
-        // of the refraction stretch of a real glass lens. z stays 0, so
-        // depth normalization is irrelevant and nil is passed.
-        let columns = 4
-        let rows = 4
-        var vertices: [MeshVertex] = []
-        vertices.reserveCapacity(columns * rows)
-        for row in 0..<rows {
-            for column in 0..<columns {
-                let fractionX = CGFloat(column) / CGFloat(columns - 1)
-                let fractionY = CGFloat(row) / CGFloat(rows - 1)
-                let isBorder = row == 0 || column == 0 || row == rows - 1 || column == columns - 1
-                var targetX = fractionX
-                var targetY = fractionY
-                if isBorder {
-                    targetX += (0.5 - fractionX) * 0.035
-                    targetY += (0.5 - fractionY) * 0.035
-                }
-                vertices.append(MeshVertex(
-                    fromX: fractionX, fromY: fractionY,
-                    toX: targetX, toY: targetY, toZ: 0
-                ))
+        // Dynamic fill: adapts to light/dark without trait bookkeeping.
+        fillView.backgroundColor = UIColor { traits in
+            switch traits.userInterfaceStyle {
+            case .dark:
+                return UIColor(white: 0.07, alpha: 0.45)
+            default:
+                return UIColor(white: 1.0, alpha: 0.48)
             }
         }
+        fillView.frame = bounds
+        fillView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        fillView.isUserInteractionEnabled = false
+        addSubview(fillView)
 
-        var faces: [MeshFace] = []
-        faces.reserveCapacity((columns - 1) * (rows - 1))
-        for row in 0..<(rows - 1) {
-            for column in 0..<(columns - 1) {
-                let topLeft = UInt32(row * columns + column)
-                let topRight = topLeft + 1
-                let bottomLeft = topLeft + UInt32(columns)
-                let bottomRight = bottomLeft + 1
-                faces.append(MeshFace(
-                    index0: topLeft, index1: topRight,
-                    index2: bottomRight, index3: bottomLeft,
-                    weight0: 1, weight1: 1, weight2: 1, weight3: 1
-                ))
-            }
+        tintView.frame = bounds
+        tintView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        tintView.isUserInteractionEnabled = false
+        addSubview(tintView)
+
+        for imageView in [shadowImageView, rimImageView] {
+            imageView.frame = bounds
+            imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            imageView.isUserInteractionEnabled = false
+            addSubview(imageView)
         }
+        applyAppearanceTextures()
+    }
 
-        // Hoist the counts: reading vertices.count / faces.count inside the
-        // withUnsafeMutableBufferPointer closures would overlap the inout
-        // access and violate exclusivity.
-        let vertexCount = UInt(vertices.count)
-        let faceCount = UInt(faces.count)
-        return vertices.withUnsafeMutableBufferPointer { vertexBuffer in
-            faces.withUnsafeMutableBufferPointer { faceBuffer in
-                guard let vertexAddress = vertexBuffer.baseAddress,
-                      let faceAddress = faceBuffer.baseAddress,
-                      let resultPointer = factory(
-                          unsafeBitCast(meshClass, to: UnsafeMutableRawPointer.self),
-                          selector,
-                          vertexCount,
-                          UnsafeMutableRawPointer(vertexAddress),
-                          faceCount,
-                          UnsafeMutableRawPointer(faceAddress),
-                          nil
-                      )
-                else {
-                    return nil
-                }
-                // Factory methods return +0 (autoreleased); take it
-                // unretained and let Swift ARC balance it from here.
-                return Unmanaged<AnyObject>.fromOpaque(resultPointer).takeUnretainedValue()
-            }
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            applyAppearanceTextures()
+            configureBlurIfNeeded()
+        }
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.userInterfaceStyle != previousTraitCollection?.userInterfaceStyle {
+            applyAppearanceTextures()
+        }
+    }
+
+    private func applyAppearanceTextures() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        shadowImageView.image = LegacyGlassTextureCache.shadow(dark: dark)
+        rimImageView.image = LegacyGlassTextureCache.rim(dark: dark)
+    }
+
+    /// Installs the blur effect through a paused animator scrubbed to
+    /// `blurIntensity`. Runs once, when the view first lands in a window
+    /// (the animator trick needs a live hierarchy to take effect).
+    private func configureBlurIfNeeded() {
+        guard !blurConfigured else { return }
+        blurConfigured = true
+
+        let effect = UIBlurEffect(style: .systemUltraThinMaterial)
+        let animator = UIViewPropertyAnimator(duration: 1.0, curve: .linear) { [blurView] in
+            blurView.effect = effect
+        }
+        animator.fractionComplete = Self.blurIntensity
+        blurAnimator = animator
+
+        // Safety net: if the paused-animator trick did not install an
+        // effect on this system, use the full-strength effect directly.
+        // Full ultra-thin blur is thicker than the dialled value, never
+        // thinner — the glass cannot regress to "no blur at all".
+        if blurView.effect == nil {
+            blurView.effect = effect
         }
     }
 }
 
 public struct LegacyGlassBackdropView: UIViewRepresentable {
-    public init() {}
+    public var tint: Color?
+
+    public init(tint: Color? = nil) {
+        self.tint = tint
+    }
 
     public func makeUIView(context: Context) -> LegacyGlassBackdropUIView {
         let view = LegacyGlassBackdropUIView()
         view.isUserInteractionEnabled = false
+        view.overlayTintColor = tint.map { UIColor($0) }
         return view
     }
 
-    public func updateUIView(_ uiView: LegacyGlassBackdropUIView, context: Context) {}
+    public func updateUIView(_ uiView: LegacyGlassBackdropUIView, context: Context) {
+        uiView.overlayTintColor = tint.map { UIColor($0) }
+    }
 }
 
 // MARK: - SwiftUI modifier (drop-in replacement for View.glassEffect)
@@ -322,45 +382,14 @@ public struct LegacyGlassBackdropView: UIViewRepresentable {
 private struct LegacyGlassModifier<S: Shape>: ViewModifier {
     let style: LegacyGlassStyle
     let shape: S
-    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         content.background {
-            ZStack {
-                LegacyGlassBackdropView()
-
-                if let tint = style.tint {
-                    shape.fill(tint)
-                }
-
-                // Specular wash: brighter at the top, fading down.
-                shape.fill(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(colorScheme == .dark ? 0.10 : 0.16),
-                            Color.white.opacity(0.02)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-            }
-            .clipShape(shape)
-            .overlay {
-                // Rim light: bright top-left edge, softer bottom-right.
-                shape.stroke(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(colorScheme == .dark ? 0.38 : 0.55),
-                            Color.white.opacity(colorScheme == .dark ? 0.10 : 0.18),
-                            Color.black.opacity(colorScheme == .dark ? 0.20 : 0.06)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-            }
+            // The whole four-layer stack lives in the UIKit backdrop view;
+            // the SwiftUI shape only clips it (capsule / circle / rounded
+            // rect), exactly as the iOS 26 glass would be clipped.
+            LegacyGlassBackdropView(tint: style.tint)
+                .clipShape(shape)
         }
     }
 }
@@ -398,16 +427,20 @@ public struct LegacyGlassContainer<Content: View>: View {
 //
 // These modifiers only exist in the iOS 26 SDK. The shims below keep the
 // original call sites compiling on an iOS 18 deployment target:
-//   * scrollEdgeEffectStyle / scrollEdgeEffectHidden control the soft
-//     blur that scroll content slides under at a scroll edge. iOS 18 has
-//     no equivalent system effect, so they are intentional no-ops (the
-//     app already draws its own top bars and fade masks where needed).
+//   * scrollEdgeEffectStyle: iOS 26 fades/blur content as it slides under
+//     a scroll edge (the app's top bars). The shim paints a gradient from
+//     the page background colour to transparent at each requested edge,
+//     so content melts into the background under the bar — a colour
+//     approximation of the live effect (see the file header).
+//   * scrollEdgeEffectHidden: the fade above is opt-in via the style
+//     modifier, so views that never asked for a style have no effect to
+//     hide; this stays a no-op.
 //   * safeAreaBar forwards to safeAreaInset, its iOS 15 predecessor with
 //     matching layout semantics for the top/bottom bars used here.
 //   * tabBarMinimizeBehavior is a no-op: the iOS 18 tab bar simply stays
 //     visible while scrolling.
 
-public enum LegacyScrollEdgeEffectStyle {
+public enum LegacyScrollEdgeEffectStyle: Equatable {
     case automatic
     case hard
     case soft
@@ -420,9 +453,69 @@ public enum LegacyTabBarMinimizeBehavior {
     case never
 }
 
+private struct LegacyScrollEdgeFadeModifier: ViewModifier {
+    let style: LegacyScrollEdgeEffectStyle?
+    let edges: Edge.Set
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if let style {
+                ZStack {
+                    if edges.contains(.top) {
+                        edgeFade(edge: .top, style: style)
+                    }
+                    if edges.contains(.bottom) {
+                        edgeFade(edge: .bottom, style: style)
+                    }
+                    if edges.contains(.leading) {
+                        edgeFade(edge: .leading, style: style)
+                    }
+                    if edges.contains(.trailing) {
+                        edgeFade(edge: .trailing, style: style)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func edgeFade(edge: Edge, style: LegacyScrollEdgeEffectStyle) -> some View {
+        // `.hard` melts over a shorter distance than `.soft`/`.automatic`.
+        let length: CGFloat = style == .hard ? 20 : 36
+        let base = Color(.systemGroupedBackground)
+        switch edge {
+        case .top:
+            VStack(spacing: 0) {
+                LinearGradient(colors: [base, base.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: length)
+                Spacer(minLength: 0)
+            }
+        case .bottom:
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                LinearGradient(colors: [base.opacity(0), base], startPoint: .top, endPoint: .bottom)
+                    .frame(height: length)
+            }
+        case .leading:
+            HStack(spacing: 0) {
+                LinearGradient(colors: [base, base.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: length)
+                Spacer(minLength: 0)
+            }
+        case .trailing:
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                LinearGradient(colors: [base.opacity(0), base], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: length)
+            }
+        }
+    }
+}
+
 public extension View {
     func scrollEdgeEffectStyle(_ style: LegacyScrollEdgeEffectStyle?, for edges: Edge.Set) -> some View {
-        self
+        modifier(LegacyScrollEdgeFadeModifier(style: style, edges: edges))
     }
 
     func scrollEdgeEffectHidden(_ hidden: Bool = true, for edges: Edge.Set = .all) -> some View {
