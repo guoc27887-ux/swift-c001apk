@@ -276,6 +276,11 @@ public final class LegacyGlassBackdropUIView: UIView {
             }
         }
 
+        // Hoist the counts: reading vertices.count / faces.count inside the
+        // withUnsafeMutableBufferPointer closures would overlap the inout
+        // access and violate exclusivity.
+        let vertexCount = UInt(vertices.count)
+        let faceCount = UInt(faces.count)
         return vertices.withUnsafeMutableBufferPointer { vertexBuffer in
             faces.withUnsafeMutableBufferPointer { faceBuffer in
                 guard let vertexAddress = vertexBuffer.baseAddress,
@@ -283,9 +288,9 @@ public final class LegacyGlassBackdropUIView: UIView {
                       let resultPointer = factory(
                           unsafeBitCast(meshClass, to: UnsafeMutableRawPointer.self),
                           selector,
-                          UInt(vertices.count),
+                          vertexCount,
                           UnsafeMutableRawPointer(vertexAddress),
-                          UInt(faces.count),
+                          faceCount,
                           UnsafeMutableRawPointer(faceAddress),
                           nil
                       )
