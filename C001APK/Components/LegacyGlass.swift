@@ -552,7 +552,11 @@ private struct LegacyScrollEdgeFadeModifier: ViewModifier {
 /// from the main thread only (the engine never leaves it); the
 /// settings page polls the summary while it is visible.
 final class LegacyTabBarDiagnostics {
-    static let shared = LegacyTabBarDiagnostics()
+    /// All access happens on the main thread (the engine never leaves
+    /// it, the settings page reads on it), hence the explicit
+    /// concurrency opt-out — the same pattern as the engine's KVO
+    /// context token below.
+    nonisolated(unsafe) static let shared = LegacyTabBarDiagnostics()
 
     var engineAttached = false
     var tabBarControllerFound = false
