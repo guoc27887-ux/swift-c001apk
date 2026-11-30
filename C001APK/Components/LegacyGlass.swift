@@ -531,7 +531,7 @@ private struct LegacyScrollEdgeFadeModifier: ViewModifier {
     }
 }
 
-// MARK: - Tab bar minimize diagnostics (ios18.6, extended ios18.7, ios18.8, ios18.9)
+// MARK: - Tab bar minimize diagnostics (ios18.6, extended ios18.7, ios18.8, ios18.9, ios18.10)
 
 /// Live snapshot of the tab bar minimize engine's internals, rendered
 /// as a small read-only text block under the minimize toggle in
@@ -580,11 +580,20 @@ final class LegacyTabBarDiagnostics {
     /// (hitTest/文本); when nothing is held, it carries the hit-test
     /// probes' hit class names instead, so one screenshot shows what
     /// the window's own hit testing found at the five tab positions.
+    /// ios18.10: 目标's method can also be hitTest-栏 (the probe
+    /// hits converged on a real UITabBar), and 命中栏 names that
+    /// bar — its class, its resting frame, and whether it is the
+    /// tab bar controller's own bar — or 无 when no probe landed
+    /// on any bar. The ios18.9 device run's probes hit
+    /// UITabBarButton at all five positions and every hit was
+    /// discarded; this field exists so the next screenshot shows
+    /// WHICH bar those buttons belong to.
     var appliedTranslation: CGFloat = 0
     var targetViewName = "未找到"
     var targetFrame: CGRect?
     var targetMethod = ""
     var probeSummary = ""
+    var hitBarSummary = "无"
     var tickCount = 0
     var driveTickCount = 0
     var resetCount = 0
@@ -603,11 +612,12 @@ final class LegacyTabBarDiagnostics {
             }
             return targetViewName
         }()
-        var text = "底栏诊断（ios18.9）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
+        var text = "底栏诊断（ios18.10）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
             + " · 底部栏 \(yn(bottomBarEligible)) · 轮询滚动视图 \(trackedScrollViewCount) 个"
             + " · tick \(tickCount) · 驱动帧 \(driveTickCount) · 重置 \(resetCount)"
             + " · 最近offsetY \(num(lastOffsetY)) · 最近dy \(num(lastDy)) · 当前位移 \(num(translation))"
             + " · 应用位移 \(num(appliedTranslation)) · 目标 \(targetText)"
+            + " · 命中栏 \(hitBarSummary)"
         if let frame = targetFrame {
             text += " · frame \(num(frame.origin.x)),\(num(frame.origin.y)),\(num(frame.width)),\(num(frame.height))"
         }
@@ -615,7 +625,7 @@ final class LegacyTabBarDiagnostics {
     }
 }
 
-// MARK: - Tab bar translation store & visible-bar applier (ios18.7, locator ios18.8, hit-test ios18.9)
+// MARK: - Tab bar translation store & visible-bar applier (ios18.7, locator ios18.8, hit-test ios18.9, bar route ios18.10)
 
 /// Shared translation state between the minimize engine and the
 /// applier that moves the bar the user actually sees.
@@ -718,6 +728,26 @@ final class LegacyTabBarTranslationStore: @unchecked Sendable {
 /// target is still revalidated every tick, by the method that
 /// found it (hit-test targets are re-probed, text targets are
 /// re-checked for their titles).
+///
+/// ios18.10 locator: the bar route. The ios18.9 build's
+/// diagnostics came back with the decoupling proven working
+/// (scroll views tracked, the store's translation at 41.0) and
+/// 目标 still 未找到 — because all five probes hit
+/// UITabBarButton, and the ios18.9 exclusion voided every hit
+/// that landed inside a UITabBar. The visible bar's buttons ARE
+/// some UITabBar's buttons; the open question is only WHICH bar.
+/// A probe hit on a tab bar button is therefore no longer void:
+/// it walks up to the UITabBar that owns it (the hit bar),
+/// diagnostics record that bar's frame and whether it is the
+/// controller's own, and when at least three probes converge on
+/// the same hit bar the bar route wins — an intermediate ancestor
+/// between button and bar that satisfies the capsule geometry is
+/// preferred as the target, otherwise the bar itself is the
+/// target (a real bar need not float: it may be 430×83 and flush,
+/// drawing its visible background inset, exactly like the
+/// controller's bar the ios18.6 engine used to push). Only when
+/// the bar route finds no convergence do the ios18.9 geometric
+/// route and then the ios18.8 identity scan run.
 private final class LegacyTabBarCapsuleApplier {
     private(set) weak var capsuleView: UIView?
     /// Points the capsule must travel to clear the screen's bottom
@@ -732,9 +762,18 @@ private final class LegacyTabBarCapsuleApplier {
     private var probeFrame: CGRect?
     private var probeOffsetWitness: CGFloat?
 
-    /// How the held target was located: "hitTest" or "文本".
+    /// How the held target was located: "hitTest-栏" (the bar
+    /// route), "hitTest" (the geometric route) or "文本".
     /// Revalidation follows the method (see `revalidate`).
     private var targetMethod = ""
+    /// The UITabBar that owned the probe hits a bar-route target
+    /// came from (ios18.10): the bar itself when the bar is the
+    /// target, its owner when the target is an intermediate
+    /// ancestor between button and bar. The re-probe accepts hits
+    /// landing anywhere inside this bar's subtree — the visible
+    /// buttons live in the bar even when the adopted target wraps
+    /// only some of them.
+    private weak var targetBar: UITabBar?
     /// Full-scan throttle (ios18.9): while nothing is held, a full
     /// locate attempt (hit-test probes + identity scan) runs at
     /// most once every `fullScanInterval` locate calls. Zeroed by
@@ -780,6 +819,7 @@ private final class LegacyTabBarCapsuleApplier {
         probeFrame = nil
         probeOffsetWitness = nil
         targetMethod = ""
+        targetBar = nil
         locateCallCount = 0
         store.appliedTranslation = 0
         diag.targetViewName = "未找到"
@@ -797,10 +837,10 @@ private final class LegacyTabBarCapsuleApplier {
     /// re-scan the whole window four times a second. A target that
     /// fails revalidation is restored and dropped, and its release
     /// zeroes the throttle, so the rescan happens in the same call.
-    /// A full attempt tries the hit-test probes first and the
-    /// ios18.8 identity scan second; when both find nothing that
-    /// passes every rule, nothing is grabbed — there is no
-    /// geometric fallback.
+    /// A full attempt tries the hit-test probes first — the
+    /// ios18.10 bar route, then the ios18.9 geometric route — and
+    /// the ios18.8 identity scan last; when all find nothing that
+    /// passes every rule, nothing is grabbed.
     @discardableResult
     func locate(in window: UIWindow?, classicTabBar: UITabBar) -> Bool {
         guard let window else { return false }
@@ -816,8 +856,8 @@ private final class LegacyTabBarCapsuleApplier {
             return false
         }
 
-        if let hit = locateByHitTest(in: window, classicTabBar: classicTabBar) {
-            adopt(hit.view, frame: hit.frame, in: window, method: "hitTest")
+        if let hit = locateByProbes(in: window, classicTabBar: classicTabBar) {
+            adopt(hit.view, frame: hit.frame, in: window, method: hit.method, bar: hit.bar)
             return true
         }
         if let scanned = locateByIdentityScan(in: window, classicTabBar: classicTabBar) {
@@ -835,9 +875,10 @@ private final class LegacyTabBarCapsuleApplier {
     /// the motion probe, and bring the view to the store's current
     /// translation at once — a capsule (re)created while the engine
     /// holds a translation starts at identity.
-    private func adopt(_ view: UIView, frame: CGRect, in window: UIWindow, method: String) {
+    private func adopt(_ view: UIView, frame: CGRect, in window: UIWindow, method: String, bar: UITabBar? = nil) {
         capsuleView = view
         targetMethod = method
+        targetBar = bar
         travelDistance = frame.height + (window.bounds.height - frame.maxY) + 2
         diag.targetViewName = Self.shortClassName(of: view)
         diag.targetMethod = method
@@ -872,27 +913,41 @@ private final class LegacyTabBarCapsuleApplier {
         return (best.view, best.frame)
     }
 
-    // MARK: Hit-test location (ios18.9)
+    // MARK: Hit-test location (ios18.9, bar route ios18.10)
 
     /// Primary locator: ask the window's own hit testing what sits
     /// at the five tab positions (x at 10/30/50/70/90% of the width,
-    /// y on the capsule's vertical centre line — screen height minus
-    /// the bottom safe area minus 35pt). The capsule is tappable
-    /// chrome floating above the content, so a probe that lands on
-    /// chrome lands inside the capsule; a probe that lands on
-    /// content (a scroll view, a cell) or on the classic bar is void
-    /// — no capsule covers that point. Each surviving hit votes for
-    /// its capsule ancestor; at least three probes must converge on
-    /// the same ancestor before anything is adopted. Every probe's
-    /// hit class name — void ones included, "空" for no hit — is
-    /// published to diagnostics, so a 未找到 screenshot still shows
-    /// what the window found at the tab positions.
-    private func locateByHitTest(in window: UIWindow, classicTabBar: UITabBar) -> (view: UIView, frame: CGRect)? {
+    /// y on the bar's vertical centre line — screen height minus
+    /// the bottom safe area minus 35pt). Every probe's hit class
+    /// name — void ones included, "空" for no hit — is published
+    /// to diagnostics, so a 未找到 screenshot still shows what the
+    /// window found at the tab positions. The hits then vote, in
+    /// route order:
+    ///
+    /// 1. Bar route (ios18.10): a hit that belongs to a UITabBar —
+    ///    a UITabBarButton or anything else inside one — votes for
+    ///    that bar (the hit bar). When at least three probes
+    ///    converge on the same hit bar, the target is an
+    ///    intermediate ancestor between a button and the bar that
+    ///    satisfies the capsule geometry, when one exists (the
+    ///    most-agreed such ancestor wins); otherwise the bar
+    ///    itself, which is NOT required to satisfy the floating
+    ///    geometry — it may be flush with the screen edges and
+    ///    draw its visible background inset.
+    /// 2. Geometric route (ios18.9): a hit that belongs to no tab
+    ///    bar votes for its capsule ancestor (see
+    ///    `capsuleAncestor`); at least three probes must converge
+    ///    on the same ancestor.
+    ///
+    /// A probe that lands on content (a scroll view, a cell) is
+    /// void in both routes — no chrome covers that point.
+    private func locateByProbes(in window: UIWindow, classicTabBar: UITabBar) -> (view: UIView, frame: CGRect, method: String, bar: UITabBar?)? {
         let bounds = window.bounds
         let probeY = bounds.height - window.safeAreaInsets.bottom - 35
         let fractions: [CGFloat] = [0.1, 0.3, 0.5, 0.7, 0.9]
         var summaries: [String] = []
-        var votes: [(view: UIView, frame: CGRect)] = []
+        var barVotes: [(bar: UITabBar, hit: UIView)] = []
+        var geometryVotes: [(view: UIView, frame: CGRect)] = []
         for fraction in fractions {
             let point = CGPoint(x: bounds.width * fraction, y: probeY)
             guard let hit = window.hitTest(point, with: nil) else {
@@ -900,22 +955,105 @@ private final class LegacyTabBarCapsuleApplier {
                 continue
             }
             summaries.append(Self.shortClassName(of: hit))
-            guard !Self.isProbeExcluded(hit, classicTabBar: classicTabBar),
-                  let candidate = capsuleAncestor(of: hit, in: window) else {
+            if Self.isContentExcluded(hit) { continue }
+            if let bar = Self.owningTabBar(of: hit) {
+                barVotes.append((bar: bar, hit: hit))
                 continue
             }
-            votes.append(candidate)
+            if let candidate = capsuleAncestor(of: hit, in: window) {
+                geometryVotes.append(candidate)
+            }
         }
         diag.probeSummary = summaries.joined(separator: "/")
+        publishHitBar(barVotes, in: window, classicTabBar: classicTabBar)
+
+        // Bar route: at least three probes on the same bar.
+        var winningBar: UITabBar?
+        var winningHits: [UIView] = []
+        for vote in barVotes {
+            let hits = barVotes.filter { $0.bar === vote.bar }.map { $0.hit }
+            if hits.count > winningHits.count {
+                winningBar = vote.bar
+                winningHits = hits
+            }
+        }
+        if let bar = winningBar, winningHits.count >= 3 {
+            var intermediates: [(view: UIView, frame: CGRect)] = []
+            for hit in winningHits {
+                if let candidate = capsuleAncestor(of: hit, in: window, below: bar) {
+                    intermediates.append(candidate)
+                }
+            }
+            var bestIntermediate: (view: UIView, frame: CGRect, count: Int)?
+            for candidate in intermediates {
+                let count = intermediates.filter { $0.view === candidate.view }.count
+                if bestIntermediate == nil || count > bestIntermediate!.count {
+                    bestIntermediate = (candidate.view, candidate.frame, count)
+                }
+            }
+            if let intermediate = bestIntermediate {
+                return (intermediate.view, intermediate.frame, "hitTest-栏", bar)
+            }
+            if let frame = restingFrame(of: bar, in: window) {
+                return (bar, frame, "hitTest-栏", bar)
+            }
+        }
+
+        // Geometric route: at least three probes on the same
+        // capsule ancestor.
         var winner: (view: UIView, frame: CGRect, count: Int)?
-        for vote in votes {
-            let count = votes.filter { $0.view === vote.view }.count
+        for vote in geometryVotes {
+            let count = geometryVotes.filter { $0.view === vote.view }.count
             if winner == nil || count > winner!.count {
                 winner = (vote.view, vote.frame, count)
             }
         }
-        guard let best = winner, best.count >= 3 else { return nil }
-        return (best.view, best.frame)
+        if let best = winner, best.count >= 3 {
+            return (best.view, best.frame, "hitTest", nil)
+        }
+        return nil
+    }
+
+    /// Publish the 命中栏 diagnostics: the bar the most probes
+    /// landed on, its resting frame in window coordinates, and
+    /// whether it is the tab bar controller's own bar — the three
+    /// facts that separate "the visible bar is a second UITabBar"
+    /// from "the visible bar IS the controller's bar". Reads 无
+    /// when no probe landed on any bar.
+    private func publishHitBar(_ votes: [(bar: UITabBar, hit: UIView)], in window: UIWindow, classicTabBar: UITabBar) {
+        guard !votes.isEmpty else {
+            diag.hitBarSummary = "无"
+            return
+        }
+        var bestBar = votes[0].bar
+        var bestCount = 0
+        for vote in votes {
+            let count = votes.filter { $0.bar === vote.bar }.count
+            if count > bestCount {
+                bestCount = count
+                bestBar = vote.bar
+            }
+        }
+        func num(_ value: CGFloat) -> String { String(format: "%.1f", value) }
+        let frameText: String
+        if let frame = restingFrame(of: bestBar, in: window) {
+            frameText = "\(num(frame.origin.x)),\(num(frame.origin.y)),\(num(frame.width)),\(num(frame.height))"
+        } else {
+            frameText = "无frame"
+        }
+        diag.hitBarSummary = "\(Self.shortClassName(of: bestBar)) \(frameText) 控制器栏 \(bestBar === classicTabBar ? "是" : "否")"
+    }
+
+    /// The UITabBar that owns a probe hit: the hit itself or its
+    /// nearest UITabBar ancestor, or nil when the hit is not part
+    /// of any tab bar.
+    private static func owningTabBar(of hit: UIView) -> UITabBar? {
+        var current: UIView? = hit
+        while let node = current {
+            if let bar = node as? UITabBar { return bar }
+            current = node.superview
+        }
+        return nil
     }
 
     /// Walk up from a hit view to its capsule ancestor: the first
@@ -924,10 +1062,14 @@ private final class LegacyTabBarCapsuleApplier {
     /// outermost of the equal-frame group, so a background plate or
     /// shadow layer wrapping the buttons moves together with them.
     /// Ancestors with a different (larger) frame never replace it.
-    private func capsuleAncestor(of hit: UIView, in window: UIWindow) -> (view: UIView, frame: CGRect)? {
+    /// The walk stops at the window — or, when `below` is given
+    /// (the bar route's intermediate-ancestor search), just below
+    /// that view, so the bar itself and anything above it are
+    /// never nominated here.
+    private func capsuleAncestor(of hit: UIView, in window: UIWindow, below stop: UIView? = nil) -> (view: UIView, frame: CGRect)? {
         var candidate: (view: UIView, frame: CGRect)?
         var current: UIView? = hit
-        while let node = current, node !== window {
+        while let node = current, node !== window, node !== stop {
             if let frame = restingFrame(of: node, in: window), qualifies(frame, in: window) {
                 if let held = candidate {
                     if framesMatch(frame, held.frame) {
@@ -943,38 +1085,45 @@ private final class LegacyTabBarCapsuleApplier {
     }
 
     /// A probe (or re-probe) hit is void when it lands on content —
-    /// a scroll view or a cell, itself or any ancestor — or anywhere
-    /// inside the classic bar: the floating capsule floats above
-    /// content and is not the classic bar, so whatever receives the
-    /// touch at a tab position is either the capsule or proof that
-    /// no capsule covers that point.
-    private static func isProbeExcluded(_ hit: UIView, classicTabBar: UITabBar) -> Bool {
-        if hit === classicTabBar || hit.isDescendant(of: classicTabBar) { return true }
-        if isCell(hit) || isInsideScrollView(hit) { return true }
-        return false
+    /// a scroll view or a cell, itself or any ancestor: no chrome
+    /// covers that point. ios18.10: landing inside a UITabBar is
+    /// NOT void — the ios18.9 rule that discarded classic-bar hits
+    /// discarded the visible bar's own buttons on device, so bar
+    /// hits are routed by `locateByProbes` instead of excluded.
+    private static func isContentExcluded(_ hit: UIView) -> Bool {
+        isCell(hit) || isInsideScrollView(hit)
     }
 
     /// Full per-tick revalidation of the cached target: same window,
-    /// still visible, geometry still in the window, identity still
-    /// satisfied — by the method that located it (ios18.9): a
-    /// text-located target must keep carrying its titles, a
-    /// hit-test-located target must keep receiving the probes — and
-    /// the motion probe: its resting origin must not have travelled
-    /// with the content while the engine's scroll-offset witness
-    /// moved. Any failure releases the target.
+    /// still visible, identity still satisfied — by the method that
+    /// located it: a text-located target must keep carrying its
+    /// titles and its capsule geometry; a hit-test-located target
+    /// must keep receiving the probes; a bar-route target
+    /// (ios18.10) must keep receiving the probes but is exempt from
+    /// the floating-capsule geometry — a real tab bar may sit flush
+    /// with the screen edges. Every method then faces the motion
+    /// probe: its resting origin must not have travelled with the
+    /// content while the engine's scroll-offset witness moved. Any
+    /// failure releases the target.
     private func revalidate(_ capsule: UIView, in window: UIWindow, classicTabBar: UITabBar) -> Bool {
         guard capsule.window === window,
               !capsule.isHidden, capsule.alpha > 0.01,
-              let frame = restingFrame(of: capsule, in: window),
-              qualifies(frame, in: window) else {
+              let frame = restingFrame(of: capsule, in: window) else {
             return false
         }
-        if targetMethod == "hitTest" {
-            guard hitTestReprobe(capsule, restingFrame: frame, in: window, classicTabBar: classicTabBar) else {
+        switch targetMethod {
+        case "hitTest-栏":
+            guard probeReprobe(capsule, restingFrame: frame, in: window) else {
                 return false
             }
-        } else {
-            guard identityCheck(capsule, in: window, classicTabBar: classicTabBar) else {
+        case "hitTest":
+            guard qualifies(frame, in: window),
+                  probeReprobe(capsule, restingFrame: frame, in: window) else {
+                return false
+            }
+        default:
+            guard qualifies(frame, in: window),
+                  identityCheck(capsule, in: window, classicTabBar: classicTabBar) else {
                 return false
             }
         }
@@ -1000,14 +1149,18 @@ private final class LegacyTabBarCapsuleApplier {
 
     /// Re-probe a hit-test-located target: recompute the probe
     /// points from its resting frame plus the transform currently
-    /// applied to it, and require a majority of the usable probes to
-    /// land inside the target's subtree. A probe is usable when it
-    /// hits chrome at all (content and classic-bar hits are void,
-    /// as in `locateByHitTest`). When the capsule's centre has been
+    /// applied to it, and require a majority of the usable probes
+    /// to land inside the target's subtree — or, for a bar-route
+    /// target (ios18.10), inside the subtree of the bar that owns
+    /// it: the visible buttons live in the bar even when the
+    /// adopted target is an intermediate wrapper between button
+    /// and bar, or the bar itself. A probe is usable when it hits
+    /// anything but content (scroll views and cells are void, as
+    /// in `locateByProbes`). When the target's centre has been
     /// translated to or past the window's bottom edge the probes
-    /// cannot be computed — the capsule is legitimately sunk — and
-    /// the geometry and motion probes above remain the guards.
-    private func hitTestReprobe(_ capsule: UIView, restingFrame frame: CGRect, in window: UIWindow, classicTabBar: UITabBar) -> Bool {
+    /// cannot be computed — the bar is legitimately sunk — and
+    /// the motion probe above remains the guard.
+    private func probeReprobe(_ capsule: UIView, restingFrame frame: CGRect, in window: UIWindow) -> Bool {
         let applied = capsule.transform.ty
         if frame.midY + applied >= window.bounds.height { return true }
         let fractions: [CGFloat] = [0.1, 0.3, 0.5, 0.7, 0.9]
@@ -1016,9 +1169,13 @@ private final class LegacyTabBarCapsuleApplier {
         for fraction in fractions {
             let point = CGPoint(x: frame.minX + frame.width * fraction, y: frame.midY + applied)
             guard let hit = window.hitTest(point, with: nil) else { continue }
-            if Self.isProbeExcluded(hit, classicTabBar: classicTabBar) { continue }
+            if Self.isContentExcluded(hit) { continue }
             usable += 1
-            if hit === capsule || hit.isDescendant(of: capsule) { inside += 1 }
+            if hit === capsule || hit.isDescendant(of: capsule) {
+                inside += 1
+            } else if let bar = targetBar, hit.isDescendant(of: bar) {
+                inside += 1
+            }
         }
         return usable > 0 && inside * 2 > usable
     }

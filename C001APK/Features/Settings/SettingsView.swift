@@ -49,8 +49,8 @@ public struct SettingsView: View {
                 }
 
                 Toggle("底栏随页面滑动自动收起", isOn: $settings.minimizeTabBarOnScroll)
-                // ios18.9 诊断用：底栏收起引擎的实时状态（挂载/轮询到的
-                // 滚动视图/最近偏移/当前位移/应用位移/目标视图与定位方式或探针命中/frame/循环计数），
+                // ios18.10 诊断用：底栏收起引擎的实时状态（挂载/轮询到的
+                // 滚动视图/最近偏移/当前位移/应用位移/目标视图与定位方式或探针命中/命中栏/frame/循环计数），
                 // 小号灰字只读，页面可见时每 0.5 秒刷新一次。引擎侧见
                 // LegacyTabBarDiagnostics。
                 Text(tabBarDiagnosticsText)
