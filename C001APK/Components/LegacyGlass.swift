@@ -216,18 +216,21 @@ public final class LegacyGlassBackdropUIView: UIView {
             return nil
         }
         let implementation = method_getImplementation(method)
-        // NOTE: the depth-normalization argument is typed as AnyObject?
-        // (passed as nil) — Optional<NSString> is not representable in a
-        // @convention(c) signature, and with all z == 0 the value is moot.
+        // NOTE: every object/pointer argument goes through raw pointers —
+        // @convention(c) signatures cannot carry ARC object types
+        // (NSString?/AnyObject? returns are not representable), so the
+        // class, the struct buffers and the result are passed untyped and
+        // re-wrapped with Unmanaged on the way out. The depth-normalization
+        // argument is nil: with all z == 0 its value is moot.
         typealias MeshFactory = @convention(c) (
-            AnyClass,
+            UnsafeMutableRawPointer,
             Selector,
             UInt,
-            UnsafeMutablePointer<MeshVertex>,
+            UnsafeMutableRawPointer,
             UInt,
-            UnsafeMutablePointer<MeshFace>,
-            AnyObject?
-        ) -> AnyObject?
+            UnsafeMutableRawPointer,
+            UnsafeMutableRawPointer?
+        ) -> UnsafeMutableRawPointer?
         let factory: MeshFactory = unsafeBitCast(implementation, to: MeshFactory.self)
 
         // 4×4 grid in unit space. Interior vertices stay identity; border
@@ -276,19 +279,22 @@ public final class LegacyGlassBackdropUIView: UIView {
         return vertices.withUnsafeMutableBufferPointer { vertexBuffer in
             faces.withUnsafeMutableBufferPointer { faceBuffer in
                 guard let vertexAddress = vertexBuffer.baseAddress,
-                      let faceAddress = faceBuffer.baseAddress
+                      let faceAddress = faceBuffer.baseAddress,
+                      let resultPointer = factory(
+                          unsafeBitCast(meshClass, to: UnsafeMutableRawPointer.self),
+                          selector,
+                          UInt(vertices.count),
+                          UnsafeMutableRawPointer(vertexAddress),
+                          UInt(faces.count),
+                          UnsafeMutableRawPointer(faceAddress),
+                          nil
+                      )
                 else {
                     return nil
                 }
-                return factory(
-                    meshClass,
-                    selector,
-                    UInt(vertices.count),
-                    vertexAddress,
-                    UInt(faces.count),
-                    faceAddress,
-                    nil
-                )
+                // Factory methods return +0 (autoreleased); take it
+                // unretained and let Swift ARC balance it from here.
+                return Unmanaged<AnyObject>.fromOpaque(resultPointer).takeUnretainedValue()
             }
         }
     }
