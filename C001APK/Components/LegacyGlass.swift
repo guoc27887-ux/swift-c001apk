@@ -519,28 +519,45 @@ private struct LegacyScrollEdgeFadeModifier: ViewModifier {
 // iOS 26's `.tabBarMinimizeBehavior(.onScrollDown)` slides the tab bar
 // away while the user scrolls down and brings it back on scroll up. The
 // machinery below reproduces that on iOS 18 for this app's root TabView,
-// which is a native UITabBarController with a bottom UITabBar:
+// which is a native UITabBarController with a bottom UITabBar.
 //
-//   * A zero-size anchor view sits behind the TabView; the engine walks
-//     its responder chain to find the UITabBarController.
-//   * The engine locates the main vertical scroll view of the currently
-//     visible page (tab roots here are paging ScrollViews of vertical
-//     lists, or Lists) and observes its contentOffset via KVO.
-//   * Scrolling down past a 26pt accumulated threshold slides the bar
-//     off the bottom edge over 0.25s and shrinks the selected navigation
-//     controller's bottom additionalSafeAreaInsets by the bar's own
-//     height above the home-indicator area, so list content reclaims
-//     the freed strip and can scroll to the screen's bottom edge;
-//     scrolling up 10pt, or reaching the top, restores both.
-//   * A lightweight timer re-targets the observed scroll view and
-//     resets to the shown state when the user switches tabs, pushes or
-//     pops, or pages sideways to a different list.
+// Why this is a rewrite, not a patch: the first implementation observed
+// exactly ONE scroll view, picked by a heuristic scan (content size,
+// window intersection, largest visible area), and hid/showed the bar
+// with one-shot animations once an accumulated same-direction delta
+// crossed a threshold. On a real device it never fired at all — the bar
+// did not move a single point during seconds of continuous scrolling.
+// The design had no recovery path: inside the home tab's paging
+// container several scroll views coexist, so a wrong or empty pick left
+// the engine permanently latched onto a view whose offset never
+// changes (or onto nothing), and every retarget reset the accumulator.
+// This version removes picking from the critical path:
 //
-// Only a bottom bar is managed: on iPad `.sidebarAdaptable` shows a
-// sidebar/top bar instead, which is left alone. When SwiftUI itself
-// hides the bar (the chat page), the engine clears its footprint and
-// stays out of the way. All engine entry points (timer, KVO, UIKit
-// callbacks) run on the main thread by construction.
+//   * The engine passively observes EVERY plausible vertical scroll
+//     view in the visible tab's hierarchy (block-based KVO, which
+//     invalidates itself if SwiftUI tears a view down). Whichever
+//     view's contentOffset actually changes drives the bar, so there
+//     is no "wrong view" failure mode. A 4 Hz timer additionally polls
+//     the tracked offsets and feeds any drift through the same handler
+//     as a fallback if KVO ever misses a change.
+//   * The bar follows the finger: each offset delta moves the bar by
+//     the same amount, clamped to [0, bar height], applied directly to
+//     the tab bar's transform with no animation. When scrolling comes
+//     to rest mid-way, the bar snaps to fully shown or fully hidden.
+//   * The selected tab's navigation stack bottom
+//     additionalSafeAreaInsets shrinks in proportion to the
+//     translation, so content reclaims the freed strip smoothly
+//     instead of jumping when the bar leaves.
+//   * Switching tabs, pushing or popping resets to the shown state.
+//     When SwiftUI hides the bar itself (the chat page) the engine
+//     clears its footprint and stays out of the way. Only a bottom bar
+//     is managed; the iPad sidebar/top bar is left alone.
+//
+// The same engine also gives the tab bar its glass background: on
+// iOS 18 the bar otherwise renders with no material at all — icons
+// floating directly over scrolling content — because neither the app
+// nor SwiftUI's default supplies a scroll-edge appearance for it.
+// See `applyGlassAppearanceIfNeeded`.
 
 private struct LegacyTabBarMinimizeModifier: ViewModifier {
     let behavior: LegacyTabBarMinimizeBehavior
@@ -616,23 +633,66 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
 
     private weak var anchorView: UIView?
     private weak var tabBarController: UITabBarController?
-    private weak var observedScrollView: UIScrollView?
-    private weak var lastSelectedViewController: UIViewController?
-    private weak var lastTopViewController: UIViewController?
-    private weak var insetAdjustedNavigationController: UINavigationController?
+
+    // MARK: Scroll observation
+
+    /// One observed scroll view. Block-based KVO invalidates the
+    /// observation automatically if the observed view is deallocated,
+    /// which matters under SwiftUI: page scroll views are torn down
+    /// and rebuilt as the user pages around, and a dangling classic-KVO
+    /// registration would crash instead.
+    private final class ScrollTracker {
+        weak var scrollView: UIScrollView?
+        var observation: NSKeyValueObservation?
+        var lastOffsetY: CGFloat
+
+        init(scrollView: UIScrollView) {
+            self.scrollView = scrollView
+            self.lastOffsetY = scrollView.contentOffset.y
+        }
+
+        func invalidate() {
+            observation?.invalidate()
+            observation = nil
+        }
+    }
+
+    private var trackers: [ObjectIdentifier: ScrollTracker] = [:]
+
+    // MARK: Bar state
+
+    /// Current bar translation: 0 = fully shown,
+    /// `tabBar.bounds.height` = fully hidden below the screen edge.
+    private var translation: CGFloat = 0
+    private var isSnapping = false
+
+    private weak var insetTarget: UIViewController?
+    private weak var insetTargetOwner: UIViewController?
+    private var insetBaseBottom: CGFloat = 0
+    private var insetAppliedReduction: CGFloat = 0
+
+    // MARK: Housekeeping state
 
     private var tickTimer: Timer?
-    private var isObservingScrollView = false
-    private var managesBottomBar = false
-    private var barHidden = false
-    private var appliedSafeAreaReclaim: CGFloat = 0
-    private var lastContentOffsetY: CGFloat = 0
-    private var accumulatedDelta: CGFloat = 0
+    private var snapTimer: Timer?
+    private weak var lastSelectedViewController: UIViewController?
+    private weak var lastTopViewController: UIViewController?
+    private var bottomBarEligible = false
+    private var barHiddenBySwiftUI = false
 
-    private static let hideThreshold: CGFloat = 26
-    private static let showThreshold: CGFloat = 10
-    private static let topGuardDistance: CGFloat = 80
-    private static let animationDuration: TimeInterval = 0.25
+    // MARK: Tab bar glass background state
+
+    private var glassAppearance: UITabBarAppearance?
+    private var originalStandardAppearance: UITabBarAppearance?
+    private var originalScrollEdgeAppearance: UITabBarAppearance?
+    private var didCaptureOriginalAppearances = false
+    private var appearanceMisses = 0
+    private weak var glassBackdropView: LegacyGlassBackdropUIView?
+    private var usesGlassBackdropView = false
+
+    private static let tickInterval: TimeInterval = 0.25
+    private static let snapDelay: TimeInterval = 0.15
+    private static let snapDuration: TimeInterval = 0.2
 
     init(behavior: LegacyTabBarMinimizeBehavior) {
         self.behavior = behavior
@@ -641,15 +701,14 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
 
     deinit {
         tickTimer?.invalidate()
-        if isObservingScrollView, let observedScrollView {
-            observedScrollView.removeObserver(self, forKeyPath: "contentOffset")
-        }
+        snapTimer?.invalidate()
+        for tracker in trackers.values { tracker.invalidate() }
     }
 
     func attach(anchor: UIView) {
         anchorView = anchor
         if tickTimer == nil {
-            let timer = Timer(timeInterval: 0.35, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: Self.tickInterval, repeats: true) { [weak self] _ in
                 self?.tick()
             }
             RunLoop.main.add(timer, forMode: .common)
@@ -661,12 +720,11 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     func detach() {
         tickTimer?.invalidate()
         tickTimer = nil
-        stopObservingScrollView()
-        if barHidden {
-            setBarHidden(false, animated: false)
-        }
-        tabBarController?.tabBar.transform = .identity
-        tabBarController?.tabBar.isUserInteractionEnabled = true
+        snapTimer?.invalidate()
+        snapTimer = nil
+        removeAllTrackers()
+        resetBarState()
+        restoreGlassAppearance()
         tabBarController = nil
         anchorView = nil
     }
@@ -709,120 +767,124 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         return nil
     }
 
-    // MARK: Periodic re-targeting
+    private func findNavigationController(in controller: UIViewController) -> UINavigationController? {
+        if let navigation = controller as? UINavigationController {
+            return navigation
+        }
+        for child in controller.children {
+            if let found = findNavigationController(in: child) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    // MARK: Periodic housekeeping
 
     private func tick() {
         guard let controller = resolveTabBarController() else { return }
+        applyGlassAppearanceIfNeeded(controller)
         let tabBar = controller.tabBar
+        let window = controller.view.window
 
-        if tabBar.isHidden {
-            // SwiftUI hid the bar itself (e.g. the chat page): clear any
-            // footprint of ours and stay out of the way.
-            if barHidden {
-                setBarHidden(false, animated: false)
-            } else if tabBar.transform != .identity {
-                tabBar.transform = .identity
+        // SwiftUI hid the bar itself (e.g. the chat page): either via
+        // isHidden, or by parking it below the window edge at a moment
+        // when we are not the ones translating it. Clear our footprint
+        // and stay out of the way until it comes back.
+        let parkedOffscreen = translation == 0
+            && window != nil
+            && tabBar.frame.minY >= (window?.bounds.height ?? .infinity) - 1
+        if tabBar.isHidden || parkedOffscreen {
+            barHiddenBySwiftUI = true
+            if translation != 0 || insetAppliedReduction != 0 {
+                resetBarState()
             }
-            stopObservingScrollView()
+            removeAllTrackers()
             return
         }
+        barHiddenBySwiftUI = false
 
-        updateBottomBarEligibility(controller)
-
-        guard managesBottomBar else {
-            if barHidden {
-                setBarHidden(false, animated: false)
-            }
-            return
-        }
-
-        // Keep the hidden offset in sync with the bar's current height
-        // (e.g. after a rotation while hidden).
-        if barHidden, tabBar.transform.ty != tabBar.bounds.height {
-            tabBar.transform = CGAffineTransform(translationX: 0, y: tabBar.bounds.height)
-        }
+        updateEligibility(controller)
 
         let selected = controller.selectedViewController
-        let top = (selected as? UINavigationController)?.topViewController
+        let top = topViewController(for: selected)
         if selected !== lastSelectedViewController || top !== lastTopViewController {
             lastSelectedViewController = selected
             lastTopViewController = top
-            if barHidden {
-                setBarHidden(false, animated: false)
-            }
-            retargetScrollView(in: controller)
+            resetBarState()
+            rescanScrollViews(controller)
             return
         }
 
-        if let best = bestScrollView(in: controller), best !== observedScrollView {
-            retargetScrollView(to: best)
-        } else if observedScrollView == nil {
-            retargetScrollView(in: controller)
+        rescanScrollViews(controller)
+        pollTrackedOffsets()
+        syncGlassBackdropFrame(controller)
+
+        // Rotation while partially translated: re-apply so the
+        // translation clamps to the bar's new height.
+        if translation > 0 {
+            applyTranslation(translation)
         }
     }
 
-    private func updateBottomBarEligibility(_ controller: UITabBarController) {
-        // Only meaningful while the bar is shown (transform identity) and
-        // laid out at the window's bottom edge; a top bar or sidebar
-        // (iPad) never qualifies.
-        guard !barHidden, let window = controller.view.window else { return }
+    private func updateEligibility(_ controller: UITabBarController) {
+        // The frame only describes the bar's resting position while it
+        // is fully shown; a top bar or sidebar (iPad) never qualifies.
+        guard translation == 0, let window = controller.view.window else { return }
         let frame = controller.tabBar.frame
-        managesBottomBar = frame.minY > window.bounds.height * 0.5
+        bottomBarEligible = frame.minY > window.bounds.height * 0.5
             && frame.maxY > window.bounds.height - 8
     }
 
-    // MARK: Scroll view discovery
-
-    private func retargetScrollView(in controller: UITabBarController) {
-        retargetScrollView(to: bestScrollView(in: controller))
+    private func topViewController(for selected: UIViewController?) -> UIViewController? {
+        guard let selected else { return nil }
+        if let navigation = findNavigationController(in: selected) {
+            return navigation.topViewController ?? navigation
+        }
+        return selected
     }
 
-    private func retargetScrollView(to scrollView: UIScrollView?) {
-        guard scrollView !== observedScrollView else { return }
-        stopObservingScrollView()
-        observedScrollView = scrollView
-        accumulatedDelta = 0
-        if let scrollView {
-            lastContentOffsetY = scrollView.contentOffset.y
-            scrollView.addObserver(self, forKeyPath: "contentOffset", options: [], context: nil)
-            isObservingScrollView = true
+    // MARK: Scroll view discovery (observe all, drive from any)
+
+    private func rescanScrollViews(_ controller: UITabBarController) {
+        guard bottomBarEligible,
+              let selected = controller.selectedViewController,
+              let rootView = selected.viewIfLoaded,
+              rootView.window != nil else {
+            removeAllTrackers()
+            return
+        }
+        var all: [UIScrollView] = []
+        collectScrollViews(from: rootView, into: &all)
+        let candidates = all.filter(isTrackableCandidate)
+        let candidateIDs = Set(candidates.map { ObjectIdentifier($0) })
+
+        let staleIDs = trackers.keys.filter { !candidateIDs.contains($0) }
+        for id in staleIDs {
+            trackers[id]?.invalidate()
+            trackers[id] = nil
+        }
+        for scrollView in candidates {
+            let id = ObjectIdentifier(scrollView)
+            guard trackers[id] == nil else { continue }
+            let tracker = ScrollTracker(scrollView: scrollView)
+            tracker.observation = scrollView.observe(\.contentOffset, options: []) { [weak self, weak tracker] view, _ in
+                guard let self, let tracker else { return }
+                self.handleOffsetChange(of: view, tracker: tracker)
+            }
+            trackers[id] = tracker
         }
     }
 
-    private func stopObservingScrollView() {
-        if isObservingScrollView, let observedScrollView {
-            observedScrollView.removeObserver(self, forKeyPath: "contentOffset")
-        }
-        isObservingScrollView = false
-        observedScrollView = nil
-    }
-
-    private func bestScrollView(in controller: UITabBarController) -> UIScrollView? {
-        guard let selected = controller.selectedViewController else { return nil }
-        let visible = (selected as? UINavigationController)?.topViewController ?? selected
-        guard let rootView = visible.viewIfLoaded, let window = rootView.window else { return nil }
-        var candidates: [UIScrollView] = []
-        collectScrollViews(from: rootView, into: &candidates)
-        let minHeight = window.bounds.height * 0.35
-        return candidates
-            .filter { scrollView in
-                guard !scrollView.isHidden, scrollView.alpha > 0.01 else { return false }
-                // Vertically scrollable content only: this skips the
-                // horizontal pagers and chip rows, whose content height
-                // roughly equals their bounds height.
-                guard scrollView.contentSize.height > scrollView.bounds.height + 40 else { return false }
-                let frame = scrollView.convert(scrollView.bounds, to: window)
-                return frame.height > minHeight && frame.intersects(window.bounds)
-            }
-            .max { lhs, rhs in
-                visibleArea(of: lhs, in: window) < visibleArea(of: rhs, in: window)
-            }
-    }
-
-    private func visibleArea(of scrollView: UIScrollView, in window: UIWindow) -> CGFloat {
-        let frame = scrollView.convert(scrollView.bounds, to: window)
-        let intersection = frame.intersection(window.bounds)
-        return intersection.isNull ? 0 : intersection.width * intersection.height
+    private func isTrackableCandidate(_ scrollView: UIScrollView) -> Bool {
+        guard !scrollView.isHidden, scrollView.alpha > 0.01, scrollView.window != nil else { return false }
+        guard scrollView.bounds.height >= 100 else { return false }
+        // Vertical scrolling potential only. This skips the horizontal
+        // pager and the chip strips, whose content never grows taller
+        // than their bounds; their contentOffset.y cannot change
+        // anyway, so observing them would be pure noise.
+        return scrollView.contentSize.height > scrollView.bounds.height + 1
+            || scrollView.alwaysBounceVertical
     }
 
     private func collectScrollViews(from view: UIView, into result: inout [UIScrollView]) {
@@ -834,124 +896,310 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         }
     }
 
-    // MARK: Scroll tracking
-
-    override func observeValue(
-        forKeyPath keyPath: String?,
-        of object: Any?,
-        change: [NSKeyValueChangeKey: Any]?,
-        context: UnsafeMutableRawPointer?
-    ) {
-        guard keyPath == "contentOffset",
-              let scrollView = object as? UIScrollView,
-              scrollView === observedScrollView else {
-            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
-            return
-        }
-        handleContentOffsetChange(scrollView)
+    private func removeAllTrackers() {
+        for tracker in trackers.values { tracker.invalidate() }
+        trackers.removeAll()
     }
 
-    private func handleContentOffsetChange(_ scrollView: UIScrollView) {
-        guard let controller = tabBarController,
-              !controller.tabBar.isHidden,
-              managesBottomBar else { return }
-        let offsetY = scrollView.contentOffset.y
-        let topOffsetY = -scrollView.adjustedContentInset.top
-        defer { lastContentOffsetY = offsetY }
-
-        if offsetY <= topOffsetY + 0.5 {
-            accumulatedDelta = 0
-            if barHidden {
-                setBarHidden(false, animated: true)
+    /// Fallback driver: if KVO missed an offset change for a tracked
+    /// view, the tick notices the drift and feeds it through the same
+    /// handler, so the bar still responds (at worst at tick cadence).
+    private func pollTrackedOffsets() {
+        for tracker in trackers.values {
+            guard let scrollView = tracker.scrollView else { continue }
+            if scrollView.contentOffset.y != tracker.lastOffsetY {
+                handleOffsetChange(of: scrollView, tracker: tracker)
             }
+        }
+    }
+
+    // MARK: Follow-the-finger driving
+
+    private func handleOffsetChange(of scrollView: UIScrollView, tracker: ScrollTracker) {
+        let newY = scrollView.contentOffset.y
+        let previousY = tracker.lastOffsetY
+        tracker.lastOffsetY = newY
+
+        guard let controller = tabBarController,
+              !barHiddenBySwiftUI,
+              !controller.tabBar.isHidden,
+              bottomBarEligible else { return }
+
+        if isSnapping {
+            // A fresh touch during the snap hands control back to the
+            // finger; passive deceleration during the snap is ignored.
+            if scrollView.isTracking {
+                isSnapping = false
+                snapTimer?.invalidate()
+                snapTimer = nil
+                controller.tabBar.layer.removeAllAnimations()
+            } else {
+                return
+            }
+        }
+
+        let topY = -scrollView.adjustedContentInset.top
+        if newY <= topY + 0.5 {
+            // At (or rubber-banded above) the top: the bar must show.
+            if translation != 0 {
+                applyTranslation(0)
+            }
+            cancelPendingSnap()
             return
         }
 
-        let delta = offsetY - lastContentOffsetY
-        if delta == 0 { return }
-        if (delta > 0) != (accumulatedDelta > 0) {
-            accumulatedDelta = 0
-        }
-        accumulatedDelta += delta
+        // Ignore rubber-band overshoot at both ends: only movement
+        // inside the real scrollable range drives the bar, so bouncing
+        // at the bottom does not pump the bar in and out.
+        let maxY = max(
+            topY,
+            scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+        )
+        let effectiveDy = min(max(newY, topY), maxY) - min(max(previousY, topY), maxY)
+        guard effectiveDy != 0 else { return }
 
         switch behavior {
         case .onScrollDown, .automatic:
-            if !barHidden,
-               accumulatedDelta >= Self.hideThreshold,
-               offsetY > topOffsetY + Self.topGuardDistance {
-                setBarHidden(true, animated: true)
-                accumulatedDelta = 0
-            } else if barHidden, accumulatedDelta <= -Self.showThreshold {
-                setBarHidden(false, animated: true)
-                accumulatedDelta = 0
-            }
+            applyTranslation(translation + effectiveDy)
         case .onScrollUp:
-            if !barHidden,
-               accumulatedDelta <= -Self.hideThreshold,
-               offsetY > topOffsetY + Self.topGuardDistance {
-                setBarHidden(true, animated: true)
-                accumulatedDelta = 0
-            } else if barHidden, accumulatedDelta >= Self.showThreshold {
-                setBarHidden(false, animated: true)
-                accumulatedDelta = 0
-            }
+            applyTranslation(translation - effectiveDy)
         case .never:
-            break
+            return
+        }
+        scheduleSnap()
+    }
+
+    private func applyTranslation(_ newValue: CGFloat) {
+        guard let controller = tabBarController else { return }
+        let tabBar = controller.tabBar
+        let maxTranslation = tabBar.bounds.height
+        let clamped = min(max(newValue, 0), maxTranslation)
+        translation = clamped
+
+        let windowBottomInset = controller.view.window?.safeAreaInsets.bottom ?? 0
+        // The bar's contribution to the content safe area beyond the
+        // home-indicator strip; reclaiming this much, in proportion to
+        // the translation, lets content extend to the screen's bottom
+        // edge (keeping the home-indicator inset) with no jump.
+        let fullReclaim = max(0, maxTranslation - windowBottomInset)
+        let reduction = maxTranslation > 0 ? fullReclaim * (clamped / maxTranslation) : 0
+
+        // Resolve the safe-area target and do the engine bookkeeping
+        // outside the animation closure (which is @Sendable in the
+        // current SDK): it may only capture UIKit objects and values.
+        let selected = controller.selectedViewController
+        let target: UIViewController?
+        if let existing = insetTarget, insetTargetOwner === selected {
+            target = existing
+        } else {
+            restoreInset()
+            target = selected.flatMap { findNavigationController(in: $0) ?? $0 }
+            insetTarget = target
+            insetTargetOwner = selected
+            insetBaseBottom = target?.additionalSafeAreaInsets.bottom ?? 0
+            insetAppliedReduction = 0
+        }
+        let base = insetBaseBottom
+        insetAppliedReduction = target != nil ? reduction : 0
+
+        let apply: @Sendable () -> Void = {
+            tabBar.transform = clamped > 0
+                ? CGAffineTransform(translationX: 0, y: clamped)
+                : .identity
+            target?.additionalSafeAreaInsets.bottom = base - reduction
+        }
+        apply()
+        tabBar.isUserInteractionEnabled = clamped < maxTranslation - 1 || maxTranslation == 0
+    }
+
+    private func restoreInset() {
+        if let insetTarget, insetAppliedReduction != 0 {
+            insetTarget.additionalSafeAreaInsets.bottom = insetBaseBottom
+        }
+        insetTarget = nil
+        insetTargetOwner = nil
+        insetAppliedReduction = 0
+    }
+
+    private func resetBarState() {
+        cancelPendingSnap()
+        isSnapping = false
+        translation = 0
+        restoreInset()
+        if let tabBar = tabBarController?.tabBar {
+            tabBar.layer.removeAllAnimations()
+            tabBar.transform = .identity
+            tabBar.isUserInteractionEnabled = true
         }
     }
 
-    // MARK: Show / hide
+    // MARK: Snap to shown / hidden once scrolling rests
 
-    private func setBarHidden(_ hidden: Bool, animated: Bool) {
-        guard let controller = tabBarController else {
-            barHidden = hidden
+    private func scheduleSnap() {
+        cancelPendingSnap()
+        let timer = Timer(timeInterval: Self.snapDelay, repeats: false) { [weak self] _ in
+            self?.snapIfNeeded()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        snapTimer = timer
+    }
+
+    private func cancelPendingSnap() {
+        snapTimer?.invalidate()
+        snapTimer = nil
+    }
+
+    private func snapIfNeeded() {
+        guard let controller = tabBarController, !barHiddenBySwiftUI else { return }
+        let maxTranslation = controller.tabBar.bounds.height
+        guard translation > 0, translation < maxTranslation else { return }
+
+        // Still moving? Check again after another quiet interval.
+        let anyScrolling = trackers.values.contains { tracker in
+            guard let scrollView = tracker.scrollView else { return false }
+            return scrollView.isDragging || scrollView.isDecelerating || scrollView.isTracking
+        }
+        if anyScrolling {
+            scheduleSnap()
             return
         }
+
+        let target = translation > maxTranslation / 2 ? maxTranslation : 0
+        isSnapping = true
+        animateTranslation(to: target)
+        let timer = Timer(timeInterval: Self.snapDuration + 0.05, repeats: false) { [weak self] _ in
+            self?.isSnapping = false
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        snapTimer = timer
+    }
+
+    private func animateTranslation(to target: CGFloat) {
+        guard let controller = tabBarController else { return }
         let tabBar = controller.tabBar
-        barHidden = hidden
+        let maxTranslation = tabBar.bounds.height
+        translation = target
 
-        let barHeight = tabBar.bounds.height
         let windowBottomInset = controller.view.window?.safeAreaInsets.bottom ?? 0
-        // The bar's contribution to the content safe area beyond the
-        // home-indicator strip; reclaiming exactly this much lets the
-        // content extend to where the bar's top edge used to be while
-        // keeping the home-indicator inset, matching native behavior.
-        let reclaim = max(0, barHeight - windowBottomInset)
-        let navigationController = controller.selectedViewController as? UINavigationController
-        let previousAdjusted = insetAdjustedNavigationController
-        let previousReclaim = appliedSafeAreaReclaim
+        let fullReclaim = max(0, maxTranslation - windowBottomInset)
+        let reduction = maxTranslation > 0 ? fullReclaim * (target / maxTranslation) : 0
+        let inset = insetTarget
+        let base = insetBaseBottom
+        insetAppliedReduction = inset != nil ? reduction : 0
 
-        // The animation closure is @Sendable in the current SDK, so it
-        // captures only the (main-actor) UIKit objects and plain values;
-        // the engine's own bookkeeping happens outside it.
         let apply: @Sendable () -> Void = {
-            tabBar.transform = hidden
-                ? CGAffineTransform(translationX: 0, y: barHeight)
+            tabBar.transform = target > 0
+                ? CGAffineTransform(translationX: 0, y: target)
                 : .identity
-            if hidden {
-                navigationController?.additionalSafeAreaInsets.bottom -= reclaim
-            } else {
-                previousAdjusted?.additionalSafeAreaInsets.bottom += previousReclaim
+            inset?.additionalSafeAreaInsets.bottom = base - reduction
+        }
+        UIView.animate(
+            withDuration: Self.snapDuration,
+            delay: 0,
+            options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],
+            animations: apply
+        )
+        tabBar.isUserInteractionEnabled = target < maxTranslation - 1 || maxTranslation == 0
+    }
+
+    // MARK: Tab bar glass background
+    //
+    // On iOS 18 the root tab bar renders with no background material at
+    // all (the app never sets an appearance, and the system default
+    // leaves the scroll-edge state transparent), so the tab icons float
+    // directly over scrolling content. The primary fix is a
+    // UITabBarAppearance with the LegacyGlass recipe — ultra-thin
+    // material blur plus the same translucent fill values as
+    // LegacyGlassBackdropUIView — assigned to both the standard and the
+    // scroll-edge appearance, re-asserted by the tick if anything
+    // replaces it. If something keeps overwriting the appearance, the
+    // engine falls back to inserting a real LegacyGlassBackdropUIView
+    // inside the tab bar, which nothing can overwrite.
+
+    private func applyGlassAppearanceIfNeeded(_ controller: UITabBarController) {
+        let tabBar = controller.tabBar
+        if usesGlassBackdropView {
+            if glassBackdropView == nil || glassBackdropView?.superview !== tabBar {
+                installGlassBackdropView(controller)
             }
+            syncGlassBackdropFrame(controller)
+            return
         }
-        if hidden {
-            insetAdjustedNavigationController = navigationController
-            appliedSafeAreaReclaim = navigationController != nil ? reclaim : 0
-        } else {
-            insetAdjustedNavigationController = nil
-            appliedSafeAreaReclaim = 0
+        if !didCaptureOriginalAppearances {
+            originalStandardAppearance = tabBar.standardAppearance
+            originalScrollEdgeAppearance = tabBar.scrollEdgeAppearance
+            didCaptureOriginalAppearances = true
         }
-        if animated {
-            UIView.animate(
-                withDuration: Self.animationDuration,
-                delay: 0,
-                options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],
-                animations: apply
-            )
-        } else {
-            apply()
+        if glassAppearance == nil {
+            let appearance = UITabBarAppearance()
+            appearance.configureWithDefaultBackground()
+            appearance.backgroundEffect = UIBlurEffect(style: .systemUltraThinMaterial)
+            appearance.backgroundColor = UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(white: 0.07, alpha: 0.45)
+                    : UIColor(white: 1.0, alpha: 0.5)
+            }
+            glassAppearance = appearance
         }
-        tabBar.isUserInteractionEnabled = !hidden
+        guard let appearance = glassAppearance else { return }
+        if tabBar.standardAppearance === appearance && tabBar.scrollEdgeAppearance === appearance {
+            appearanceMisses = 0
+            return
+        }
+        tabBar.standardAppearance = appearance
+        tabBar.scrollEdgeAppearance = appearance
+        appearanceMisses += 1
+        if appearanceMisses > 3 {
+            installGlassBackdropView(controller)
+        }
+    }
+
+    private func installGlassBackdropView(_ controller: UITabBarController) {
+        usesGlassBackdropView = true
+        let tabBar = controller.tabBar
+        // Restore the system appearances; the backdrop view replaces
+        // them as the bar's background.
+        if didCaptureOriginalAppearances {
+            tabBar.standardAppearance = originalStandardAppearance ?? tabBar.standardAppearance
+            tabBar.scrollEdgeAppearance = originalScrollEdgeAppearance
+        }
+        if glassBackdropView == nil || glassBackdropView?.superview !== tabBar {
+            glassBackdropView?.removeFromSuperview()
+            let backdrop = LegacyGlassBackdropUIView()
+            backdrop.isUserInteractionEnabled = false
+            backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            // Above the bar's own background subview(s), below the tab
+            // buttons (direct UIControl subviews of the tab bar). The
+            // backdrop is a subview, so it follows the bar's transform
+            // when the bar slides away.
+            let buttonIndex = tabBar.subviews.firstIndex { $0 is UIControl } ?? tabBar.subviews.count
+            tabBar.insertSubview(backdrop, at: buttonIndex)
+            glassBackdropView = backdrop
+        }
+        syncGlassBackdropFrame(controller)
+    }
+
+    private func syncGlassBackdropFrame(_ controller: UITabBarController) {
+        guard usesGlassBackdropView, let backdrop = glassBackdropView else { return }
+        let bounds = controller.tabBar.bounds
+        if backdrop.frame != bounds {
+            backdrop.frame = bounds
+        }
+    }
+
+    private func restoreGlassAppearance() {
+        glassBackdropView?.removeFromSuperview()
+        glassBackdropView = nil
+        usesGlassBackdropView = false
+        if didCaptureOriginalAppearances, let tabBar = tabBarController?.tabBar {
+            if let originalStandardAppearance {
+                tabBar.standardAppearance = originalStandardAppearance
+            }
+            tabBar.scrollEdgeAppearance = originalScrollEdgeAppearance
+        }
+        didCaptureOriginalAppearances = false
+        glassAppearance = nil
+        appearanceMisses = 0
     }
 }
 
