@@ -93,7 +93,7 @@ public struct SwipeableReplyCard<Content: View>: View {
     public var body: some View {
         ZStack(alignment: .trailing) {
             if offsetX < -4 {
-                GlassEffectContainer(spacing: 8) {
+                LegacyGlassContainer(spacing: 8) {
                     HStack(spacing: 8) {
                         Button {
                             closeMenu()
@@ -102,7 +102,7 @@ public struct SwipeableReplyCard<Content: View>: View {
                             Image(systemName: "arrowshape.turn.up.left.fill")
                                 .font(.body.weight(.semibold))
                                 .frame(width: 40, height: 40)
-                                .glassEffect(.regular.interactive(), in: .circle)
+                                .legacyGlass(.regular.interactive(), in: .circle)
                                 .foregroundStyle(Color.accentColor)
                         }
                         .buttonStyle(.plain)
@@ -115,7 +115,7 @@ public struct SwipeableReplyCard<Content: View>: View {
                                 Image(systemName: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
                                     .font(.body.weight(.semibold))
                                     .frame(width: 40, height: 40)
-                                    .glassEffect(.regular.interactive(), in: .circle)
+                                    .legacyGlass(.regular.interactive(), in: .circle)
                                     .foregroundStyle(isLiked ? Color.pink : Color.primary)
                             }
                             .buttonStyle(.plain)
@@ -128,7 +128,7 @@ public struct SwipeableReplyCard<Content: View>: View {
                             Image(systemName: "doc.on.doc")
                                 .font(.body.weight(.semibold))
                                 .frame(width: 40, height: 40)
-                                .glassEffect(.regular.interactive(), in: .circle)
+                                .legacyGlass(.regular.interactive(), in: .circle)
                                 .foregroundStyle(Color.primary)
                         }
                         .buttonStyle(.plain)

@@ -582,7 +582,7 @@ public struct UserDetailView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .contentShape(Capsule())
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .legacyGlass(.regular.interactive(), in: .capsule)
             .foregroundStyle(Color.accentColor)
             .applyZoomSource(id: equipSourceID, in: zoomNamespace)
         }
@@ -869,7 +869,7 @@ public struct UserDetailView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .contentShape(Capsule())
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                             .foregroundStyle(Color.accentColor)
                             .applyZoomCapsuleSource(id: moreSourceID, in: zoomNamespace)
                         }

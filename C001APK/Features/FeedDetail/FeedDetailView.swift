@@ -769,7 +769,7 @@ public struct FeedDetailView: View {
             Text("全部评论")
                 .font(.headline)
             Spacer()
-            GlassEffectContainer(spacing: 8) {
+            LegacyGlassContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
                         withAnimation(.snappy(duration: 0.22)) {
@@ -781,7 +781,7 @@ public struct FeedDetailView: View {
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .glassEffect(.regular.tint(viewModel.authorOnly ? Color.accentColor.opacity(0.24) : .clear).interactive(), in: .capsule)
+                            .legacyGlass(.regular.tint(viewModel.authorOnly ? Color.accentColor.opacity(0.24) : .clear).interactive(), in: .capsule)
                             .foregroundStyle(viewModel.authorOnly ? Color.accentColor : Color.primary)
                     }
                     .buttonStyle(.plain)
@@ -803,7 +803,7 @@ public struct FeedDetailView: View {
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                             .foregroundStyle(.primary)
                     }
                 }

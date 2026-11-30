@@ -833,14 +833,14 @@ public struct ChatThreadView: View {
         let slotHeight: CGFloat = showEmojiPanel ? (pickerHeight + 6) : 0
 
         return VStack(spacing: 0) {
-            GlassEffectContainer(spacing: 10) {
+            LegacyGlassContainer(spacing: 10) {
                 HStack(alignment: .bottom, spacing: 10) {
                     PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                         Image(systemName: "photo")
                             .font(.body.weight(.semibold))
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
-                            .glassEffect(.regular.interactive(), in: .circle)
+                            .legacyGlass(.regular.interactive(), in: .circle)
                             .foregroundStyle(.primary)
                     }
 
@@ -852,7 +852,7 @@ public struct ChatThreadView: View {
                             .contentTransition(.identity)
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
-                            .glassEffect(.regular.interactive(), in: .circle)
+                            .legacyGlass(.regular.interactive(), in: .circle)
                             .foregroundStyle(showEmojiPanel ? Color.accentColor : Color.primary)
                     }
                     .buttonStyle(.plain)
@@ -865,7 +865,7 @@ public struct ChatThreadView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                         .frame(minHeight: 44)
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .legacyGlass(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
 
                     Button {
                         let text = draftText
@@ -879,7 +879,7 @@ public struct ChatThreadView: View {
                                 canSend ? Color(red: 0.0, green: 0.478, blue: 1.0) : Color.clear,
                                 in: Circle()
                             )
-                            .glassEffect(.regular.interactive(), in: .circle)
+                            .legacyGlass(.regular.interactive(), in: .circle)
                             .foregroundStyle(canSend ? Color.white : Color.secondary)
                     }
                     .buttonStyle(.plain)

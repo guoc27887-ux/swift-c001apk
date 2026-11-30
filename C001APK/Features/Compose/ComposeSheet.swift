@@ -239,7 +239,7 @@ public struct ComposeSheet: View {
                 }
         }
         .padding(14)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .legacyGlass(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .padding(.horizontal, 12)
     }
 
@@ -363,7 +363,7 @@ public struct ComposeSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .frame(width: 38, height: 38)
                         .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .legacyGlass(.regular.interactive(), in: .circle)
                         .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
@@ -377,7 +377,7 @@ public struct ComposeSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .frame(width: 38, height: 38)
                         .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .legacyGlass(.regular.interactive(), in: .circle)
                         .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
@@ -414,7 +414,7 @@ public struct ComposeSheet: View {
                         .frame(height: 38)
                         .contentShape(Capsule())
                         .background(Color.accentColor.opacity(0.18), in: Capsule())
-                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .legacyGlass(.regular.interactive(), in: .capsule)
                         .foregroundStyle(Color.accentColor)
                     }
                     .buttonStyle(.plain)
@@ -704,7 +704,7 @@ public struct ComposeSheet: View {
     }
 
     private var toolbarStrip: some View {
-        GlassEffectContainer(spacing: 10) {
+        LegacyGlassContainer(spacing: 10) {
             HStack(spacing: 10) {
                 if allowsImages {
                     PhotosPicker(selection: $photoItems, maxSelectionCount: 9, matching: .images) {
@@ -712,7 +712,7 @@ public struct ComposeSheet: View {
                             .font(.body.weight(.semibold))
                             .frame(width: 42, height: 42)
                             .contentShape(Circle())
-                            .glassEffect(.regular.interactive(), in: .circle)
+                            .legacyGlass(.regular.interactive(), in: .circle)
                             .foregroundStyle(.primary)
                     }
                     .contentShape(Circle())
@@ -727,7 +727,7 @@ public struct ComposeSheet: View {
                         .transaction { $0.animation = nil }
                         .frame(width: 42, height: 42)
                         .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .legacyGlass(.regular.interactive(), in: .circle)
                         .foregroundStyle(showEmojiPanel ? Color.accentColor : Color.primary)
                 }
                 .buttonStyle(.plain)
@@ -740,7 +740,7 @@ public struct ComposeSheet: View {
                         .font(.body.weight(.semibold))
                         .frame(width: 42, height: 42)
                         .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .legacyGlass(.regular.interactive(), in: .circle)
                         .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
@@ -753,7 +753,7 @@ public struct ComposeSheet: View {
                         .font(.body.weight(.semibold))
                         .frame(width: 42, height: 42)
                         .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .legacyGlass(.regular.interactive(), in: .circle)
                         .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
@@ -787,7 +787,7 @@ public struct ComposeSheet: View {
                         .padding(.horizontal, 10)
                         .frame(height: 36)
                         .contentShape(Capsule())
-                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .legacyGlass(.regular.interactive(), in: .capsule)
                         .foregroundStyle(viewModel.subTabOption == .none ? Color.secondary : Color.accentColor)
                     }
                     .buttonStyle(.plain)
@@ -807,7 +807,7 @@ public struct ComposeSheet: View {
                         .padding(.horizontal, 10)
                         .frame(height: 36)
                         .contentShape(Capsule())
-                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .legacyGlass(.regular.interactive(), in: .capsule)
                         .foregroundStyle(viewModel.isSelfOnly ? Color.orange : Color.secondary)
                     }
                     .buttonStyle(.plain)

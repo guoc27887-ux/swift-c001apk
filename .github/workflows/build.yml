@@ -41,7 +41,7 @@ jobs:
         run: |
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             RAW_TAG="${{ github.ref_name }}"
-            CLEAN_VER="${RAW_TAG#[vV]}"
+            CLEAN_VER=$(echo "$RAW_TAG" | sed -E 's/^[vV]//; s/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
             echo "Detected release tag: $RAW_TAG -> Marketing Version: $CLEAN_VER"
             sed -i '' "s/MARKETING_VERSION: .*/MARKETING_VERSION: $CLEAN_VER/g" project.yml
           fi
@@ -140,7 +140,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
         run: |
           RAW_TAG="${{ github.ref_name }}"
-          CLEAN_VER="${RAW_TAG#[vV]}"
+          CLEAN_VER=$(echo "$RAW_TAG" | sed -E 's/^[vV]//; s/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
           IPA_FILE="$GITHUB_WORKSPACE/dist/${{ env.IPA_NAME }}"
           IPA_SIZE=$(stat -f%z "$IPA_FILE")
           RELEASE_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -159,7 +159,7 @@ jobs:
               "localizedDescription": "Swift C001APK ${RAW_TAG}",
               "downloadURL": "${MIRROR_URL}",
               "size": int("${IPA_SIZE}"),
-              "minOSVersion": "26.0"
+              "minOSVersion": "18.0"
           }
 
           app["version"] = "${CLEAN_VER}"
