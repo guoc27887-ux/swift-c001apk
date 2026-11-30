@@ -28,7 +28,7 @@ public struct FloatingTabStrip<Item: Identifiable & Hashable>: View where Item.I
     public var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                GlassEffectContainer(spacing: 8) {
+                LegacyGlassContainer(spacing: 8) {
                     HStack(spacing: 8) {
                         ForEach(items) { item in
                             let isSelected = (selection?.id == item.id)
@@ -60,7 +60,7 @@ public struct FloatingTabStrip<Item: Identifiable & Hashable>: View where Item.I
                                 .padding(.vertical, 8)
                                 .contentShape(Capsule())
                                 .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-                                .glassEffect(.regular.interactive(), in: .capsule)
+                                .legacyGlass(.regular.interactive(), in: .capsule)
                             }
                             .buttonStyle(.plain)
                             .contentShape(Capsule())

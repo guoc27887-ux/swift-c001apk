@@ -1003,7 +1003,7 @@ public struct FeedVideoCardView: View {
                         .foregroundStyle(.primary)
                         .offset(x: 2)
                         .frame(width: 52, height: 52)
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .legacyGlass(.regular.interactive(), in: .circle)
                 }
 
                 if !video.formattedDuration.isEmpty {
@@ -1013,7 +1013,7 @@ public struct FeedVideoCardView: View {
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .glassEffect(.regular, in: .capsule)
+                        .legacyGlass(.regular, in: .capsule)
                         .padding(10)
                 }
             }

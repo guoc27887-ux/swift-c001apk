@@ -70,7 +70,7 @@ public struct HomeRowRenderer: View {
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                .legacyGlass(.regular.interactive(), in: .capsule)
                 .foregroundStyle(Color.accentColor)
             }
             .padding(14)
@@ -292,7 +292,7 @@ struct BannerCarouselView: View {
                                 .monospacedDigit()
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .glassEffect(.regular, in: .capsule)
+                                .legacyGlass(.regular, in: .capsule)
                                 .foregroundStyle(.primary)
                         }
                         .allowsHitTesting(false)
@@ -323,7 +323,7 @@ struct BannerCarouselView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                         }
                     }
                     .padding(10)
@@ -727,7 +727,7 @@ struct ImageTextSectionsView: View {
                                 .monospacedDigit()
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .glassEffect(.regular, in: .capsule)
+                                .legacyGlass(.regular, in: .capsule)
                                 .foregroundStyle(.primary)
                         }
                         .allowsHitTesting(false)
@@ -758,7 +758,7 @@ struct ImageTextSectionsView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                         }
                     }
                     .padding(10)
@@ -824,7 +824,7 @@ struct SectionHeaderRow: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .contentShape(Capsule())
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .legacyGlass(.regular.interactive(), in: .capsule)
                     .foregroundStyle(Color.accentColor)
                     .applyZoomCapsuleSource(id: sourceID, in: zoomNamespace)
                 }
@@ -861,7 +861,7 @@ struct LinkBarRowView: View {
                             .padding(.horizontal, 13)
                             .padding(.vertical, 7)
                             .contentShape(Capsule())
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                             .applyZoomCapsuleSource(id: sourceID, in: zoomNamespace)
                     }
                     .buttonStyle(.plain)

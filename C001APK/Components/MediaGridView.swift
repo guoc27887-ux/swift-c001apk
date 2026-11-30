@@ -350,7 +350,7 @@ extension MediaGridView {
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .glassEffect(.regular, in: .capsule)
+                    .legacyGlass(.regular, in: .capsule)
                     .foregroundStyle(.primary)
                 }
                 if showHDR { badgePill("HDR") }
@@ -367,7 +367,7 @@ extension MediaGridView {
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .glassEffect(.regular, in: .capsule)
+            .legacyGlass(.regular, in: .capsule)
             .foregroundStyle(.primary)
     }
 
@@ -630,7 +630,7 @@ public struct PhotoStackCardView<MenuContent: View>: View {
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .glassEffect(.regular, in: .capsule)
+                            .legacyGlass(.regular, in: .capsule)
                             .foregroundStyle(.primary)
                         }
                         if showStackHDR { stackPill("HDR") }
@@ -668,7 +668,7 @@ public struct PhotoStackCardView<MenuContent: View>: View {
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .legacyGlass(.regular.interactive(), in: .capsule)
                     }
                 }
             }
@@ -784,7 +784,7 @@ public struct PhotoStackCardView<MenuContent: View>: View {
             .monospacedDigit()
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .glassEffect(.regular, in: .capsule)
+            .legacyGlass(.regular, in: .capsule)
             .foregroundStyle(.primary)
     }
 }
@@ -1245,14 +1245,14 @@ public struct MediaContextMenuPreview: View {
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
-                            .glassEffect(.regular, in: .capsule)
+                            .legacyGlass(.regular, in: .capsule)
                         }
                         if isHDR {
                             Text("HDR")
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3)
-                                .glassEffect(.regular, in: .capsule)
+                                .legacyGlass(.regular, in: .capsule)
                         }
                     }
                     .padding(8)

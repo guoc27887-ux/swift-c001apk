@@ -141,7 +141,7 @@ public struct SearchView: View {
         List {
             Section("按类型搜索（可先指定范围）") {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    GlassEffectContainer(spacing: 8) {
+                    LegacyGlassContainer(spacing: 8) {
                         HStack(spacing: 8) {
                             ForEach(SearchCategory.allCases) { cat in
                                 let selected = viewModel.category == cat
@@ -156,7 +156,7 @@ public struct SearchView: View {
                                         .padding(.horizontal, 16)
                                         .padding(.vertical, 8)
                                         .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                                        .glassEffect(.regular.interactive(), in: .capsule)
+                                        .legacyGlass(.regular.interactive(), in: .capsule)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -169,7 +169,7 @@ public struct SearchView: View {
 
                 if viewModel.category == .all {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        GlassEffectContainer(spacing: 8) {
+                        LegacyGlassContainer(spacing: 8) {
                             HStack(spacing: 8) {
                                 ForEach(SearchFeedFilter.allCases) { filter in
                                     let selected = viewModel.feedFilter == filter
@@ -184,7 +184,7 @@ public struct SearchView: View {
                                             .padding(.horizontal, 16)
                                             .padding(.vertical, 8)
                                             .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                                            .glassEffect(.regular.interactive(), in: .capsule)
+                                            .legacyGlass(.regular.interactive(), in: .capsule)
                                     }
                                     .buttonStyle(.plain)
                                 }

@@ -315,7 +315,7 @@ private struct SwipeFeedCardItemView: View {
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .glassEffect(.regular, in: .capsule)
+                    .legacyGlass(.regular, in: .capsule)
                     .foregroundStyle(.primary)
                     .padding(.leading, items.count > 2 ? 32 : 22)
                     .padding(.top, 22)
@@ -401,7 +401,7 @@ private struct SwipeFeedCardItemView: View {
 
                 Spacer(minLength: 0)
 
-                GlassEffectContainer(spacing: 8) {
+                LegacyGlassContainer(spacing: 8) {
                     HStack(spacing: 8) {
                         Button(action: onToggleLike) {
                             HStack(spacing: 4) {
@@ -413,7 +413,7 @@ private struct SwipeFeedCardItemView: View {
                             .foregroundStyle(feed.isLiked ? Color.accentColor : Color.primary)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                         }
                         .buttonStyle(.plain)
 
@@ -427,7 +427,7 @@ private struct SwipeFeedCardItemView: View {
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                         }
                         .buttonStyle(.plain)
 
@@ -438,7 +438,7 @@ private struct SwipeFeedCardItemView: View {
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(feed.isFavorited ? Color.orange : Color.primary)
                                 .frame(width: 30, height: 28)
-                                .glassEffect(.regular.interactive(), in: .circle)
+                                .legacyGlass(.regular.interactive(), in: .circle)
                         }
                         .buttonStyle(.plain)
 
@@ -453,7 +453,7 @@ private struct SwipeFeedCardItemView: View {
                             .foregroundStyle(Color.accentColor)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                         }
                         .buttonStyle(.plain)
                     }
@@ -527,28 +527,28 @@ private struct SwipeFeedCardItemView: View {
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .glassEffect(.regular, in: .capsule)
+                        .legacyGlass(.regular, in: .capsule)
                     }
                     if showHDR {
                         Text("HDR")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .glassEffect(.regular, in: .capsule)
+                            .legacyGlass(.regular, in: .capsule)
                     }
                     if item.isGif {
                         Text("GIF")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .glassEffect(.regular, in: .capsule)
+                            .legacyGlass(.regular, in: .capsule)
                     }
                     if isLong {
                         Text("长图")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .glassEffect(.regular, in: .capsule)
+                            .legacyGlass(.regular, in: .capsule)
                     }
                 }
                 .padding(10)

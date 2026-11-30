@@ -178,7 +178,7 @@ public struct ReplyThreadSheet: View {
                     MediaGridView(items: reply.mediaItems)
                 }
 
-                GlassEffectContainer(spacing: 6) {
+                LegacyGlassContainer(spacing: 6) {
                     HStack(spacing: 8) {
                         Button {
                             Task { await toggleReplyLike(reply) }
@@ -190,7 +190,7 @@ public struct ReplyThreadSheet: View {
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                             .foregroundStyle(reply.isLiked ? Color.pink : Color.secondary)
                         }
                         .buttonStyle(.plain)
@@ -202,7 +202,7 @@ public struct ReplyThreadSheet: View {
                                 .font(.caption.weight(.medium))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .glassEffect(.regular.interactive(), in: .capsule)
+                                .legacyGlass(.regular.interactive(), in: .capsule)
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
