@@ -531,7 +531,7 @@ private struct LegacyScrollEdgeFadeModifier: ViewModifier {
     }
 }
 
-// MARK: - Tab bar minimize diagnostics (ios18.6)
+// MARK: - Tab bar minimize diagnostics (ios18.6, extended ios18.7)
 
 /// Live snapshot of the tab bar minimize engine's internals, rendered
 /// as a small read-only text block under the minimize toggle in
@@ -565,6 +565,14 @@ final class LegacyTabBarDiagnostics {
     var lastOffsetY: CGFloat = 0
     var lastDy: CGFloat = 0
     var translation: CGFloat = 0
+    /// ios18.7: the offset actually read back from the visible bar
+    /// view's transform after the applier consumed the shared store,
+    /// plus that view's class name. If 当前位移 moves but 应用位移
+    /// does not, the applier lost its target; if both move but the
+    /// on-screen bar does not, the applier latched onto the wrong
+    /// view and 目标 names it.
+    var appliedTranslation: CGFloat = 0
+    var targetViewName = "无"
     var tickCount = 0
     var driveTickCount = 0
     var resetCount = 0
@@ -574,10 +582,253 @@ final class LegacyTabBarDiagnostics {
     var summary: String {
         func yn(_ value: Bool) -> String { value ? "是" : "否" }
         func num(_ value: CGFloat) -> String { String(format: "%.1f", value) }
-        return "底栏诊断（ios18.6）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
+        return "底栏诊断（ios18.7）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
             + " · 底部栏 \(yn(bottomBarEligible)) · 轮询滚动视图 \(trackedScrollViewCount) 个"
             + " · tick \(tickCount) · 驱动帧 \(driveTickCount) · 重置 \(resetCount)"
             + " · 最近offsetY \(num(lastOffsetY)) · 最近dy \(num(lastDy)) · 当前位移 \(num(translation))"
+            + " · 应用位移 \(num(appliedTranslation)) · 目标 \(targetViewName)"
+    }
+}
+
+// MARK: - Tab bar translation store & visible-bar applier (ios18.7)
+
+/// Shared translation state between the minimize engine and the
+/// applier that moves the bar the user actually sees.
+///
+/// The engine is the only writer of `translation`; the applier is
+/// the only consumer, invoked synchronously from `didSet` — which is
+/// what lets the snap animation work: when the engine sets the value
+/// inside a `UIView.animate` block, the applier sets the bar view's
+/// transform inside the same block and UIKit animates it, while a
+/// set outside any animation block applies immediately, giving the
+/// 1:1 follow-the-finger motion. The applier reads the bar's actual
+/// transform back into `appliedTranslation` after every application,
+/// so Settings can show both numbers side by side.
+///
+/// Hand-rolled rather than Combine/`ObservableObject` for the same
+/// reason as `LegacyTabBarDiagnostics` above: everything here is
+/// main-thread only, and this SDK's main-actor isolation rules make
+/// the framework routes fight the UIKit engine code. The
+/// `@unchecked Sendable` conformance exists so the value can be
+/// captured by the snap animation's `@Sendable` closure.
+final class LegacyTabBarTranslationStore: @unchecked Sendable {
+    nonisolated(unsafe) static let shared = LegacyTabBarTranslationStore()
+
+    var translation: CGFloat = 0 {
+        didSet {
+            guard translation != oldValue else { return }
+            onTranslationChanged?(translation)
+        }
+    }
+    var appliedTranslation: CGFloat = 0
+    var onTranslationChanged: ((CGFloat) -> Void)?
+
+    private init() {}
+}
+
+/// Applies the shared store's translation to the tab bar the user
+/// actually sees — which is NOT `UITabBarController.tabBar`.
+///
+/// What the ios18.6 diagnostics proved on a real device: the engine's
+/// numbers were all correct (offsetY climbed as the user scrolled,
+/// the computed translation rose to 71.7 of ~83) while the visible
+/// bar did not move a single point. Pixel-measuring the user's own
+/// screenshots explains why. The classic `UITabBar` the engine has
+/// been transforming is 430pt wide, 83pt tall, flush with the screen
+/// edges and the bottom of the window. The bar on screen is a
+/// floating capsule: ~414pt wide starting ~8pt in from the left edge,
+/// ~70pt tall, its bottom edge ~12pt above the bottom of the screen.
+/// They are two different objects. The visible capsule is the
+/// `TabView`'s own chrome (`.sidebarAdaptable` renders it in the
+/// hosting hierarchy); the app has no SwiftUI handle on it — there
+/// is no custom tab bar view anywhere in the app's sources — so the
+/// capsule is located in the window's view hierarchy by its geometry
+/// and transformed directly. UIKit hit testing follows the
+/// transform, so a sunk capsule cannot be tapped and a partially
+/// shown one stays tappable exactly where it is visible — the
+/// property the ios18.5 fix established, preserved here.
+private final class LegacyTabBarCapsuleApplier {
+    private(set) weak var capsuleView: UIView?
+    /// Points the capsule must travel to clear the screen's bottom
+    /// edge completely: its height plus the gap below it, plus a
+    /// small margin. Recomputed whenever the capsule is (re)located.
+    private(set) var travelDistance: CGFloat = 0
+
+    private var store: LegacyTabBarTranslationStore { .shared }
+
+    func start() {
+        store.onTranslationChanged = { [weak self] value in
+            self?.apply(value)
+        }
+        apply(store.translation)
+    }
+
+    func stop() {
+        store.onTranslationChanged = nil
+        capsuleView = nil
+        travelDistance = 0
+    }
+
+    /// Locate (or revalidate) the visible floating bar in the given
+    /// window. Returns whether a qualifying capsule is currently
+    /// held. Called from the engine's 4 Hz housekeeping tick, so the
+    /// cached view is revalidated cheaply and a full hierarchy scan
+    /// only runs when there is no valid cache.
+    @discardableResult
+    func locate(in window: UIWindow?, classicTabBar: UITabBar) -> Bool {
+        guard let window else { return false }
+        if let capsule = capsuleView, capsule.window === window,
+           let frame = restingFrame(of: capsule, in: window),
+           qualifies(frame, in: window) {
+            travelDistance = frame.height + (window.bounds.height - frame.maxY) + 2
+            return true
+        }
+        capsuleView = nil
+
+        var candidates: [(view: UIView, frame: CGRect, score: Int)] = []
+        collectCandidates(from: window, window: window, classicTabBar: classicTabBar, into: &candidates)
+        // When a wrapper and the view it wraps both match the
+        // capsule geometry, keep the outermost: siblings that belong
+        // to the same visual group (a background plate, a shadow
+        // layer) then move together with the buttons.
+        let outermost = candidates.filter { candidate in
+            !candidates.contains { other in
+                other.view !== candidate.view
+                    && candidate.view.isDescendant(of: other.view)
+                    && framesMatch(candidate.frame, other.frame)
+            }
+        }
+        guard let best = outermost.max(by: { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score < rhs.score }
+            return lhs.frame.width * lhs.frame.height < rhs.frame.width * rhs.frame.height
+        }) else {
+            LegacyTabBarDiagnostics.shared.targetViewName = "无"
+            return false
+        }
+        capsuleView = best.view
+        travelDistance = best.frame.height + (window.bounds.height - best.frame.maxY) + 2
+        LegacyTabBarDiagnostics.shared.targetViewName = Self.shortClassName(of: best.view)
+        // A capsule (re)created while the engine holds a translation
+        // starts at identity; bring it to the current value at once.
+        apply(store.translation)
+        return true
+    }
+
+    /// Re-assert the store's value on the capsule (called every
+    /// display-link frame outside a snap): if anything else —
+    /// SwiftUI's own layout of its chrome, say — rewrites the
+    /// capsule's transform, the bar cannot silently drift back to
+    /// shown while the engine believes it is sunk.
+    func reassert() {
+        guard let capsule = capsuleView else { return }
+        let target = store.translation
+        if capsule.transform.ty != target {
+            capsule.transform = target > 0
+                ? CGAffineTransform(translationX: 0, y: target)
+                : .identity
+        }
+        store.appliedTranslation = capsule.transform.ty
+    }
+
+    func cancelAnimations() {
+        capsuleView?.layer.removeAllAnimations()
+    }
+
+    private func apply(_ value: CGFloat) {
+        guard let capsule = capsuleView else {
+            store.appliedTranslation = 0
+            return
+        }
+        capsule.transform = value > 0
+            ? CGAffineTransform(translationX: 0, y: value)
+            : .identity
+        store.appliedTranslation = capsule.transform.ty
+    }
+
+    // MARK: Capsule discovery
+
+    /// The view's frame in window coordinates as it would be with
+    /// no transform of its own: derived from `center` (which a
+    /// view's own transform does not move) and `bounds`, so the
+    /// geometry checks stay meaningful while the capsule is sunk.
+    private func restingFrame(of view: UIView, in window: UIWindow) -> CGRect? {
+        guard let superview = view.superview else { return nil }
+        let center = window.convert(view.center, from: superview)
+        let size = view.bounds.size
+        return CGRect(
+            x: center.x - size.width / 2,
+            y: center.y - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private func qualifies(_ frame: CGRect, in window: UIWindow) -> Bool {
+        let bounds = window.bounds
+        guard frame.height >= 40, frame.height <= 110 else { return false }
+        guard frame.width >= bounds.width * 0.75 else { return false }
+        guard frame.minX >= -2, frame.minX <= 40 else { return false }
+        guard frame.minY > bounds.height * 0.6 else { return false }
+        // Floating, not flush: the classic bar's bottom gap is 0,
+        // which is exactly what keeps it out of the candidate set.
+        let bottomGap = bounds.height - frame.maxY
+        guard bottomGap >= 2, bottomGap <= 48 else { return false }
+        return true
+    }
+
+    private func framesMatch(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+        abs(lhs.minX - rhs.minX) <= 3 && abs(lhs.minY - rhs.minY) <= 3
+            && abs(lhs.width - rhs.width) <= 3 && abs(lhs.height - rhs.height) <= 3
+    }
+
+    private func collectCandidates(
+        from view: UIView,
+        window: UIWindow,
+        classicTabBar: UITabBar,
+        into result: inout [(view: UIView, frame: CGRect, score: Int)]
+    ) {
+        for subview in view.subviews {
+            collectCandidates(from: subview, window: window, classicTabBar: classicTabBar, into: &result)
+            guard subview !== classicTabBar,
+                  !subview.isDescendant(of: classicTabBar),
+                  !(subview is UIScrollView),
+                  !subview.isHidden, subview.alpha > 0.01,
+                  let frame = restingFrame(of: subview, in: window),
+                  qualifies(frame, in: window) else { continue }
+            result.append((subview, frame, score(subview)))
+        }
+    }
+
+    /// Prefer the candidate that actually contains the tab items:
+    /// a wrapper around the buttons (or the hosting view that draws
+    /// them) over a same-shaped background plate, so the transform
+    /// moves background and buttons together.
+    private func score(_ view: UIView) -> Int {
+        var controls = 0
+        var labels = 0
+        var images = 0
+        countContent(in: view, controls: &controls, labels: &labels, images: &images)
+        var score = 0
+        if controls >= 3 { score += 3 }
+        if labels >= 3 || images >= 3 { score += 2 }
+        let name = NSStringFromClass(type(of: view))
+        if name.contains("TabBar") || name.contains("Hosting") { score += 1 }
+        return score
+    }
+
+    private func countContent(in view: UIView, controls: inout Int, labels: inout Int, images: inout Int) {
+        for subview in view.subviews {
+            if subview is UIControl { controls += 1 }
+            if subview is UILabel { labels += 1 }
+            if subview is UIImageView { images += 1 }
+            countContent(in: subview, controls: &controls, labels: &labels, images: &images)
+        }
+    }
+
+    private static func shortClassName(of view: UIView) -> String {
+        let full = NSStringFromClass(type(of: view))
+        let short = full.split(separator: ".").last.map(String.init) ?? full
+        return String(short.prefix(24))
     }
 }
 
@@ -610,13 +861,13 @@ final class LegacyTabBarDiagnostics {
 //     KVO on the same views feeds the same handler as an auxiliary
 //     signal, but nothing depends on it firing.
 //   * The bar follows the finger: each offset delta moves the bar by
-//     the same amount, clamped to [0, bar height], applied directly to
-//     the tab bar's transform with no animation. When scrolling comes
+//     the same amount, clamped to [0, travel distance], applied to
+//     the bar's transform with no animation. When scrolling comes
 //     to rest mid-way, the bar snaps to fully shown or fully hidden.
-//   * The selected tab's navigation stack bottom
-//     additionalSafeAreaInsets shrinks in proportion to the
-//     translation, so content reclaims the freed strip smoothly
-//     instead of jumping when the bar leaves.
+//   * (ios18.6 and earlier also shrank the selected tab's bottom
+//     additionalSafeAreaInsets in proportion to the translation so
+//     content reclaimed the classic bar's strip; ios18.7 removed
+//     that linkage — see its note below.)
 //   * Switching tabs, pushing or popping resets to the shown state.
 //     When SwiftUI hides the bar itself (the chat page) the engine
 //     clears its footprint and stays out of the way. Only a bottom bar
@@ -646,6 +897,26 @@ final class LegacyTabBarDiagnostics {
 // every swap pins the bar to shown forever. Finally, the engine
 // publishes its vital signs to `LegacyTabBarDiagnostics`, shown in
 // Settings, so a silent failure names its own dead stage.
+//
+// ios18.7 changes (the ios18.6 build's diagnostics came back from a
+// real device with every number healthy — polling live, offsetY
+// climbing, computed translation at 71.7 of ~83 — while the user
+// confirmed the visible bar never moved): the drive chain was fine
+// and the OUTPUT was aimed at the wrong object. The classic
+// `UITabBar` is 83pt tall and flush with the window's edges; the
+// bar on screen is a ~70pt floating capsule inset ~8pt from the
+// sides with a ~12pt gap below it — SwiftUI's own `.sidebarAdaptable`
+// chrome, not the classic bar and not any view in the app's sources.
+// The engine therefore no longer transforms the classic bar at all
+// (and no longer mutates `additionalSafeAreaInsets` — that linkage
+// existed to let content reclaim the classic bar's strip; the
+// floating capsule overlays content, so there is no strip to
+// reclaim, and the constant inset churn only bought layout passes).
+// Its translation now goes to `LegacyTabBarTranslationStore`, and
+// `LegacyTabBarCapsuleApplier` applies it to the real capsule,
+// located by geometry in the window hierarchy. Scroll discovery,
+// the state machine, the snap, and the glass background are
+// unchanged from ios18.6.
 
 private struct LegacyTabBarMinimizeModifier: ViewModifier {
     let behavior: LegacyTabBarMinimizeBehavior
@@ -753,14 +1024,29 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     // MARK: Bar state
 
     /// Current bar translation: 0 = fully shown,
-    /// `tabBar.bounds.height` = fully hidden below the screen edge.
+    /// `capsuleApplier.travelDistance` = fully hidden below the
+    /// screen edge. Mirrored into `LegacyTabBarTranslationStore` at
+    /// every choke point (applyTranslation / animateTranslation /
+    /// resetBarState); the applier owns the visible bar's transform.
     private var translation: CGFloat = 0
     private var isSnapping = false
 
-    private weak var insetTarget: UIViewController?
-    private weak var insetTargetOwner: UIViewController?
-    private var insetBaseBottom: CGFloat = 0
-    private var insetAppliedReduction: CGFloat = 0
+    /// ios18.7: applies the translation to the visible floating
+    /// capsule (see the applier's documentation). The classic
+    /// `UITabBar` is no longer transformed, and the former
+    /// `additionalSafeAreaInsets` linkage is gone with it.
+    private let capsuleApplier = LegacyTabBarCapsuleApplier()
+
+    /// How far the bar must travel to hide completely: the
+    /// capsule's own travel distance once it is located, falling
+    /// back to the classic bar's height before that (the engine
+    /// does not drive at all until a capsule qualifies, so the
+    /// fallback only sizes the state machine's early frames).
+    private var currentTravelDistance: CGFloat {
+        capsuleApplier.travelDistance > 0
+            ? capsuleApplier.travelDistance
+            : (tabBarController?.tabBar.bounds.height ?? 0)
+    }
 
     // MARK: Housekeeping state
 
@@ -827,6 +1113,7 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
+        capsuleApplier.start()
         tick()
     }
 
@@ -840,6 +1127,7 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         snapTimer = nil
         removeAllTrackers()
         resetBarState()
+        capsuleApplier.stop()
         restoreGlassAppearance()
         tabBarController = nil
         anchorView = nil
@@ -937,7 +1225,7 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
             && tabBar.frame.minY >= (window?.bounds.height ?? .infinity) - 1
         if tabBar.isHidden || parkedOffscreen {
             barHiddenBySwiftUI = true
-            if translation != 0 || insetAppliedReduction != 0 {
+            if translation != 0 {
                 resetBarState()
             }
             removeAllTrackers()
@@ -1013,12 +1301,17 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     }
 
     private func updateEligibility(_ controller: UITabBarController) {
-        // The frame only describes the bar's resting position while it
-        // is fully shown; a top bar or sidebar (iPad) never qualifies.
-        guard translation == 0, let window = controller.view.window else { return }
-        let frame = controller.tabBar.frame
-        bottomBarEligible = frame.minY > window.bounds.height * 0.5
-            && frame.maxY > window.bounds.height - 8
+        // ios18.7: eligibility is about the VISIBLE bar — a floating
+        // capsule at the bottom of the window, located by the
+        // applier. A top bar or sidebar (iPad) produces no such
+        // capsule and never qualifies. The applier derives its
+        // geometry from the capsule's untransformed resting frame,
+        // so unlike the classic-bar check this stays valid at any
+        // translation.
+        bottomBarEligible = capsuleApplier.locate(
+            in: controller.view.window,
+            classicTabBar: controller.tabBar
+        )
     }
 
     private func topViewController(for selected: UIViewController?) -> UIViewController? {
@@ -1148,19 +1441,15 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
               !controller.tabBar.isHidden,
               bottomBarEligible else { return }
         pollTrackedOffsets()
-        // Re-assert the transform — but not during a snap: the snap
-        // animation owns the transform until it completes (its model
-        // value is already the target translation, so re-asserting
-        // would jump the bar straight to the end state).
+        // Re-assert the capsule's transform — but not during a snap:
+        // the snap animation owns the transform until it completes
+        // (its model value is already the target translation, so
+        // re-asserting would jump the bar straight to the end state).
         if !isSnapping {
-            let tabBar = controller.tabBar
-            if tabBar.transform.ty != translation {
-                tabBar.transform = translation > 0
-                    ? CGAffineTransform(translationX: 0, y: translation)
-                    : .identity
-            }
+            capsuleApplier.reassert()
         }
         diag.translation = translation
+        diag.appliedTranslation = LegacyTabBarTranslationStore.shared.appliedTranslation
     }
 
     // MARK: Follow-the-finger driving
@@ -1183,7 +1472,7 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
                 isSnapping = false
                 snapTimer?.invalidate()
                 snapTimer = nil
-                controller.tabBar.layer.removeAllAnimations()
+                capsuleApplier.cancelAnimations()
             } else {
                 return
             }
@@ -1225,65 +1514,26 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     }
 
     private func applyTranslation(_ newValue: CGFloat) {
-        guard let controller = tabBarController else { return }
-        let tabBar = controller.tabBar
-        let maxTranslation = tabBar.bounds.height
+        let maxTranslation = currentTravelDistance
         let clamped = min(max(newValue, 0), maxTranslation)
         translation = clamped
         LegacyTabBarDiagnostics.shared.translation = clamped
-
-        let windowBottomInset = controller.view.window?.safeAreaInsets.bottom ?? 0
-        // The bar's contribution to the content safe area beyond the
-        // home-indicator strip; reclaiming this much, in proportion to
-        // the translation, lets content extend to the screen's bottom
-        // edge (keeping the home-indicator inset) with no jump.
-        let fullReclaim = max(0, maxTranslation - windowBottomInset)
-        let reduction = maxTranslation > 0 ? fullReclaim * (clamped / maxTranslation) : 0
-
-        // Resolve the safe-area target and do the engine bookkeeping
-        // outside the animation closure (which is @Sendable in the
-        // current SDK): it may only capture UIKit objects and values.
-        let selected = controller.selectedViewController
-        let target: UIViewController?
-        if let existing = insetTarget, insetTargetOwner === selected {
-            target = existing
-        } else {
-            restoreInset()
-            target = selected.flatMap { findNavigationController(in: $0) ?? $0 }
-            insetTarget = target
-            insetTargetOwner = selected
-            insetBaseBottom = target?.additionalSafeAreaInsets.bottom ?? 0
-            insetAppliedReduction = 0
-        }
-        let base = insetBaseBottom
-        insetAppliedReduction = target != nil ? reduction : 0
-
-        let apply: @Sendable () -> Void = {
-            tabBar.transform = clamped > 0
-                ? CGAffineTransform(translationX: 0, y: clamped)
-                : .identity
-            target?.additionalSafeAreaInsets.bottom = base - reduction
-        }
-        apply()
+        // The one and only output (ios18.7): publish to the shared
+        // store; the applier sets the visible capsule's transform
+        // synchronously, so the bar follows the finger 1:1 with no
+        // animation. The classic tab bar is not transformed and no
+        // safe-area inset is mutated — see the ios18.7 note above.
+        LegacyTabBarTranslationStore.shared.translation = clamped
         // The bar's user interaction is deliberately NEVER toggled by
         // the engine. Hit testing honours the transform: a bar slid
         // fully below the screen edge has no on-screen hit area, and a
-        // partially shown bar stays tappable where it is visible. The
-        // previous build disabled interaction from this same formula on
-        // every offset change; any desync between that flag and the
-        // bar's actual visibility leaves the whole bar dead to taps
-        // while it sits on screen — the "tab bar does not respond"
+        // partially shown bar stays tappable where it is visible. An
+        // earlier build disabled interaction from a formula on every
+        // offset change; any desync between that flag and the bar's
+        // actual visibility leaves the whole bar dead to taps while
+        // it sits on screen — the "tab bar does not respond"
         // regression reported on device. resetBarState() and the tick
-        // assert the flag ON as a safety net instead.
-    }
-
-    private func restoreInset() {
-        if let insetTarget, insetAppliedReduction != 0 {
-            insetTarget.additionalSafeAreaInsets.bottom = insetBaseBottom
-        }
-        insetTarget = nil
-        insetTargetOwner = nil
-        insetAppliedReduction = 0
+        // assert the classic bar's flag ON as a safety net instead.
     }
 
     private func resetBarState() {
@@ -1293,10 +1543,9 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         cancelPendingSnap()
         isSnapping = false
         translation = 0
-        restoreInset()
+        LegacyTabBarTranslationStore.shared.translation = 0
+        capsuleApplier.cancelAnimations()
         if let tabBar = tabBarController?.tabBar {
-            tabBar.layer.removeAllAnimations()
-            tabBar.transform = .identity
             tabBar.isUserInteractionEnabled = true
         }
     }
@@ -1318,8 +1567,8 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     }
 
     private func snapIfNeeded() {
-        guard let controller = tabBarController, !barHiddenBySwiftUI else { return }
-        let maxTranslation = controller.tabBar.bounds.height
+        guard tabBarController != nil, !barHiddenBySwiftUI else { return }
+        let maxTranslation = currentTravelDistance
         guard translation > 0, translation < maxTranslation else { return }
 
         // Still moving? Check again after another quiet interval —
@@ -1350,23 +1599,19 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     }
 
     private func animateTranslation(to target: CGFloat) {
-        guard let controller = tabBarController else { return }
-        let tabBar = controller.tabBar
-        let maxTranslation = tabBar.bounds.height
+        guard tabBarController != nil else { return }
         translation = target
 
-        let windowBottomInset = controller.view.window?.safeAreaInsets.bottom ?? 0
-        let fullReclaim = max(0, maxTranslation - windowBottomInset)
-        let reduction = maxTranslation > 0 ? fullReclaim * (target / maxTranslation) : 0
-        let inset = insetTarget
-        let base = insetBaseBottom
-        insetAppliedReduction = inset != nil ? reduction : 0
-
+        // Animate the shared store value (ios18.7): the applier
+        // applies it to the capsule's transform synchronously from
+        // the store's didSet, so setting it inside the animation
+        // block animates the capsule with the same 0.2s ease-out as
+        // before. The store is captured because the animation
+        // closure is @Sendable in the current SDK and may only
+        // capture values, not the engine.
+        let store = LegacyTabBarTranslationStore.shared
         let apply: @Sendable () -> Void = {
-            tabBar.transform = target > 0
-                ? CGAffineTransform(translationX: 0, y: target)
-                : .identity
-            inset?.additionalSafeAreaInsets.bottom = base - reduction
+            store.translation = target
         }
         UIView.animate(
             withDuration: Self.snapDuration,
