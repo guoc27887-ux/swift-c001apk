@@ -918,22 +918,28 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         // keeping the home-indicator inset, matching native behavior.
         let reclaim = max(0, barHeight - windowBottomInset)
         let navigationController = controller.selectedViewController as? UINavigationController
+        let previousAdjusted = insetAdjustedNavigationController
+        let previousReclaim = appliedSafeAreaReclaim
 
-        let apply = {
+        // The animation closure is @Sendable in the current SDK, so it
+        // captures only the (main-actor) UIKit objects and plain values;
+        // the engine's own bookkeeping happens outside it.
+        let apply: @Sendable () -> Void = {
             tabBar.transform = hidden
                 ? CGAffineTransform(translationX: 0, y: barHeight)
                 : .identity
             if hidden {
-                if let navigationController {
-                    navigationController.additionalSafeAreaInsets.bottom -= reclaim
-                    self.insetAdjustedNavigationController = navigationController
-                    self.appliedSafeAreaReclaim = reclaim
-                }
-            } else if let adjusted = self.insetAdjustedNavigationController {
-                adjusted.additionalSafeAreaInsets.bottom += self.appliedSafeAreaReclaim
-                self.insetAdjustedNavigationController = nil
-                self.appliedSafeAreaReclaim = 0
+                navigationController?.additionalSafeAreaInsets.bottom -= reclaim
+            } else {
+                previousAdjusted?.additionalSafeAreaInsets.bottom += previousReclaim
             }
+        }
+        if hidden {
+            insetAdjustedNavigationController = navigationController
+            appliedSafeAreaReclaim = navigationController != nil ? reclaim : 0
+        } else {
+            insetAdjustedNavigationController = nil
+            appliedSafeAreaReclaim = 0
         }
         if animated {
             UIView.animate(
