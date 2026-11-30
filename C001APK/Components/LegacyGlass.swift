@@ -276,9 +276,26 @@ public final class LegacyGlassBackdropUIView: UIView {
         configureLayers()
     }
 
+    // This view is a pure background stack (blur + fill + painted rim):
+    // it must NEVER become a touch target, in any placement. The tab bar
+    // engine inserts it inside the UITabBar as the bar's glass
+    // background; the SwiftUI representable uses it behind capsules and
+    // toasts. Every layer already disables user interaction, and the
+    // overrides below make interception structurally impossible even if
+    // a flag is flipped or the view lands above the controls it backs:
+    // hit testing skips this view and its whole subtree unconditionally.
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        nil
+    }
+
+    public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        false
+    }
+
     private func configureLayers() {
         backgroundColor = .clear
         isOpaque = false
+        isUserInteractionEnabled = false
 
         blurView.frame = bounds
         blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -679,6 +696,11 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
 
     private var tickTimer: Timer?
     private var snapTimer: Timer?
+    /// How many times the snap has been deferred because a tracked
+    /// scroll view still claims to be moving. Capped so the bar always
+    /// converges to fully shown or fully hidden at rest, even if a
+    /// scroll view's dragging/decelerating flags get stuck on.
+    private var snapDeferCount = 0
     private weak var lastSelectedViewController: UIViewController?
     private weak var lastTopViewController: UIViewController?
     private var bottomBarEligible = false
@@ -809,6 +831,15 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
             return
         }
         barHiddenBySwiftUI = false
+
+        // Safety net for the "dead tab bar" regression: whenever the
+        // bar is meant to be fully shown, its interaction must be on.
+        // The engine no longer turns it off anywhere (see
+        // applyTranslation), so this only repairs state left behind by
+        // anything else.
+        if translation == 0 && !tabBar.isUserInteractionEnabled {
+            tabBar.isUserInteractionEnabled = true
+        }
 
         updateEligibility(controller)
 
@@ -1000,6 +1031,9 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         case .never:
             return
         }
+        // Real finger-driven movement restarts the snap deferral
+        // budget; only the snap's own re-checks consume it.
+        snapDeferCount = 0
         scheduleSnap()
     }
 
@@ -1043,7 +1077,16 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
             target?.additionalSafeAreaInsets.bottom = base - reduction
         }
         apply()
-        tabBar.isUserInteractionEnabled = clamped < maxTranslation - 1 || maxTranslation == 0
+        // The bar's user interaction is deliberately NEVER toggled by
+        // the engine. Hit testing honours the transform: a bar slid
+        // fully below the screen edge has no on-screen hit area, and a
+        // partially shown bar stays tappable where it is visible. The
+        // previous build disabled interaction from this same formula on
+        // every offset change; any desync between that flag and the
+        // bar's actual visibility leaves the whole bar dead to taps
+        // while it sits on screen — the "tab bar does not respond"
+        // regression reported on device. resetBarState() and the tick
+        // assert the flag ON as a safety net instead.
     }
 
     private func restoreInset() {
@@ -1088,15 +1131,22 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         let maxTranslation = controller.tabBar.bounds.height
         guard translation > 0, translation < maxTranslation else { return }
 
-        // Still moving? Check again after another quiet interval.
+        // Still moving? Check again after another quiet interval —
+        // but only a bounded number of times. A tracked scroll view
+        // whose movement flags never clear (it happens with SwiftUI
+        // lists) must not leave the bar parked at a mid-way
+        // translation forever, half sunk with its buttons half
+        // off their visible area.
         let anyScrolling = trackers.values.contains { tracker in
             guard let scrollView = tracker.scrollView else { return false }
             return scrollView.isDragging || scrollView.isDecelerating || scrollView.isTracking
         }
-        if anyScrolling {
+        if anyScrolling && snapDeferCount < 8 {
+            snapDeferCount += 1
             scheduleSnap()
             return
         }
+        snapDeferCount = 0
 
         let target = translation > maxTranslation / 2 ? maxTranslation : 0
         isSnapping = true
@@ -1133,7 +1183,9 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
             options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],
             animations: apply
         )
-        tabBar.isUserInteractionEnabled = target < maxTranslation - 1 || maxTranslation == 0
+        // Interaction stays enabled through the snap as well; see the
+        // note in applyTranslation. The transform alone decides what
+        // part of the bar is on screen and therefore hittable.
     }
 
     // MARK: Tab bar glass background
@@ -1215,9 +1267,23 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
 
     private func syncGlassBackdropFrame(_ controller: UITabBarController) {
         guard usesGlassBackdropView, let backdrop = glassBackdropView else { return }
-        let bounds = controller.tabBar.bounds
+        let tabBar = controller.tabBar
+        let bounds = tabBar.bounds
         if backdrop.frame != bounds {
             backdrop.frame = bounds
+        }
+        // Keep the backdrop below the tab buttons. It is inserted
+        // below the first UIControl subview, but if it was installed
+        // before the buttons existed it landed on top of the subview
+        // stack, and UIKit does not promise where later-added buttons
+        // go. The backdrop's hitTest already returns nil, so this is
+        // about visuals (buttons must render above the glass), not
+        // touches — but keep the stack honest anyway.
+        if let backdropIndex = tabBar.subviews.firstIndex(of: backdrop),
+           let buttonIndex = tabBar.subviews.firstIndex(where: { $0 is UIControl }),
+           backdropIndex > buttonIndex {
+            backdrop.removeFromSuperview()
+            tabBar.insertSubview(backdrop, at: buttonIndex)
         }
     }
 
