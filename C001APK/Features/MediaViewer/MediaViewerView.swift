@@ -146,7 +146,7 @@ public struct MediaViewerView: View {
         let effectiveBottom = max(resolvedBottomSafeInset(from: safeInsets), 20)
 
         return VStack {
-            GlassEffectContainer(spacing: 4) {
+            LegacyGlassContainer(spacing: 4) {
                 HStack {
                     Button {
                         dismiss()
@@ -154,7 +154,7 @@ public struct MediaViewerView: View {
                         Image(systemName: "xmark")
                             .font(.body.weight(.semibold))
                             .frame(width: 38, height: 38)
-                            .glassEffect(.regular.interactive(), in: .circle)
+                            .legacyGlass(.regular.interactive(), in: .circle)
                     }
                     .foregroundStyle(topTint)
 
@@ -165,7 +165,7 @@ public struct MediaViewerView: View {
                         .monospacedDigit()
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .glassEffect(.regular, in: .capsule)
+                        .legacyGlass(.regular, in: .capsule)
                         .foregroundStyle(topTint)
 
                     Spacer()
@@ -188,7 +188,7 @@ public struct MediaViewerView: View {
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 8)
-                                    .glassEffect(.regular.interactive(), in: .capsule)
+                                    .legacyGlass(.regular.interactive(), in: .capsule)
                                 }
                                 .foregroundStyle(isHDREnabled ? Color.yellow : topTint)
                             }
@@ -207,7 +207,7 @@ public struct MediaViewerView: View {
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 8)
-                                        .glassEffect(.regular.interactive(), in: .capsule)
+                                        .legacyGlass(.regular.interactive(), in: .capsule)
                                 }
                                 .foregroundStyle((loopLivePhoto || isLivePlaying) ? Color.accentColor : topTint)
                             }
@@ -222,7 +222,7 @@ public struct MediaViewerView: View {
 
             Spacer()
 
-            GlassEffectContainer(spacing: 12) {
+            LegacyGlassContainer(spacing: 12) {
                 HStack(spacing: 12) {
                     let isLive = currentItem.isLivePhoto || (liveByIndex[currentIndex] ?? false)
                     let pillMinWidth: CGFloat = isLive ? 132 : 116
@@ -239,7 +239,7 @@ public struct MediaViewerView: View {
                         .padding(.horizontal, 16)
                         .frame(minWidth: pillMinWidth, minHeight: 40, maxHeight: 40)
                         .contentShape(Capsule())
-                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .legacyGlass(.regular.interactive(), in: .capsule)
                     }
                     .buttonStyle(.plain)
                     .contentShape(Capsule())
@@ -259,7 +259,7 @@ public struct MediaViewerView: View {
                             .padding(.horizontal, 16)
                             .frame(minWidth: pillMinWidth, minHeight: 40, maxHeight: 40)
                             .contentShape(Capsule())
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                         }
                         .buttonStyle(.plain)
                         .contentShape(Capsule())
@@ -278,7 +278,7 @@ public struct MediaViewerView: View {
                             .font(.body.weight(.medium))
                             .frame(width: 40, height: 40)
                             .contentShape(Circle())
-                            .glassEffect(.regular.interactive(), in: .circle)
+                            .legacyGlass(.regular.interactive(), in: .circle)
                     }
                     .buttonStyle(.plain)
                     .contentShape(Circle())

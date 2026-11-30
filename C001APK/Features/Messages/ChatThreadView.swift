@@ -1021,14 +1021,14 @@ public struct ChatThreadView: View {
     private var composerBar: some View {
         let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-        return GlassEffectContainer(spacing: 10) {
+        return LegacyGlassContainer(spacing: 10) {
             HStack(alignment: .bottom, spacing: 10) {
                 PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                     Image(systemName: "photo")
                         .font(.body.weight(.semibold))
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .legacyGlass(.regular.interactive(), in: .circle)
                         .foregroundStyle(.primary)
                 }
 

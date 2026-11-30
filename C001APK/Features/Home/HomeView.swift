@@ -942,7 +942,7 @@ private struct HomePublishFAB: View {
             .background(Color.black.opacity(0.001), in: Capsule())
             .clipShape(Capsule())
             .contentShape(Capsule())
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .legacyGlass(.regular.interactive(), in: .capsule)
             .foregroundStyle(Color.accentColor)
         }
         .buttonStyle(.plain)

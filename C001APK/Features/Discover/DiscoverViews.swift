@@ -3354,7 +3354,7 @@ public struct EventDetailView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
                                     .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                    .glassEffect(.regular.interactive(), in: .capsule)
+                                    .legacyGlass(.regular.interactive(), in: .capsule)
                                     .foregroundStyle(Color.accentColor)
                             }
                             .buttonStyle(.plain)

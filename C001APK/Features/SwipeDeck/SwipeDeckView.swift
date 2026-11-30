@@ -575,28 +575,28 @@ private struct SwipeFeedCardItemView: View {
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .glassEffect(.regular, in: .capsule)
+                        .legacyGlass(.regular, in: .capsule)
                     }
                     if showHDR {
                         Text("HDR")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .glassEffect(.regular, in: .capsule)
+                            .legacyGlass(.regular, in: .capsule)
                     }
                     if item.isGif {
                         Text("GIF")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .glassEffect(.regular, in: .capsule)
+                            .legacyGlass(.regular, in: .capsule)
                     }
                     if isLong {
                         Text("长图")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .glassEffect(.regular, in: .capsule)
+                            .legacyGlass(.regular, in: .capsule)
                     }
                 }
                 .padding(10)

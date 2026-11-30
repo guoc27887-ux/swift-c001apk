@@ -712,7 +712,7 @@ public struct FavoritesListView: View {
                 ProgressView()
                     .controlSize(.small)
             }
-            GlassEffectContainer(spacing: 8) {
+            LegacyGlassContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
                         newFolderLocation = (appState.accounts.isLoggedIn && appState.settings.defaultFavoriteTarget == .cloud) ? .cloud : .local
@@ -723,7 +723,7 @@ public struct FavoritesListView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .contentShape(Capsule())
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .legacyGlass(.regular.interactive(), in: .capsule)
                             .foregroundStyle(Color.accentColor)
                     }
                     .buttonStyle(.plain)
@@ -742,7 +742,7 @@ public struct FavoritesListView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .contentShape(Capsule())
-                                .glassEffect(.regular.interactive(), in: .capsule)
+                                .legacyGlass(.regular.interactive(), in: .capsule)
                                 .foregroundStyle(isManagingFolders ? Color.accentColor : Color.primary)
                         }
                         .buttonStyle(.plain)
@@ -770,7 +770,7 @@ public struct FavoritesListView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .contentShape(Capsule())
-                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .legacyGlass(.regular.interactive(), in: .capsule)
                         .foregroundStyle(Color.accentColor)
                 }
                 .buttonStyle(.plain)
@@ -1869,7 +1869,7 @@ private struct BatchSelectionBottomBar: View {
     let onDelete: () -> Void
 
     var body: some View {
-        GlassEffectContainer(spacing: 12) {
+        LegacyGlassContainer(spacing: 12) {
             HStack(spacing: 12) {
                 Button(allSelected ? "取消全选" : "全选", action: onToggleSelectAll)
                     .font(.subheadline.weight(.medium))
@@ -1904,7 +1904,7 @@ private struct BatchSelectionBottomBar: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .glassEffect(.regular, in: .capsule)
+            .legacyGlass(.regular, in: .capsule)
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 8)
