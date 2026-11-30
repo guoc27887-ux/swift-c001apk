@@ -868,9 +868,15 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
             let id = ObjectIdentifier(scrollView)
             guard trackers[id] == nil else { continue }
             let tracker = ScrollTracker(scrollView: scrollView)
-            tracker.observation = scrollView.observe(\.contentOffset, options: []) { [weak self, weak tracker] view, _ in
-                guard let self, let tracker else { return }
-                self.handleOffsetChange(of: view, tracker: tracker)
+            // In the current SDK `contentOffset` is main-actor
+            // isolated, so even forming the key path requires a
+            // main-actor context. The rescan only ever runs on the
+            // main thread (tick / attach), so assume it.
+            MainActor.assumeIsolated {
+                tracker.observation = scrollView.observe(\.contentOffset, options: []) { [weak self, weak tracker] view, _ in
+                    guard let self, let tracker else { return }
+                    self.handleOffsetChange(of: view, tracker: tracker)
+                }
             }
             trackers[id] = tracker
         }
