@@ -531,7 +531,7 @@ private struct LegacyScrollEdgeFadeModifier: ViewModifier {
     }
 }
 
-// MARK: - Tab bar minimize diagnostics (ios18.6, extended ios18.7)
+// MARK: - Tab bar minimize diagnostics (ios18.6, extended ios18.7, ios18.8)
 
 /// Live snapshot of the tab bar minimize engine's internals, rendered
 /// as a small read-only text block under the minimize toggle in
@@ -571,8 +571,14 @@ final class LegacyTabBarDiagnostics {
     /// does not, the applier lost its target; if both move but the
     /// on-screen bar does not, the applier latched onto the wrong
     /// view and 目标 names it.
+    /// ios18.8: 目标 also carries the target's resting frame in
+    /// window coordinates, and reads 未找到 when the locator holds
+    /// nothing — the ios18.7 device run grabbed a settings-list cell
+    /// (ListCollectionViewCell) whose geometry happened to qualify,
+    /// and both numbers moved while the real bar stayed put.
     var appliedTranslation: CGFloat = 0
-    var targetViewName = "无"
+    var targetViewName = "未找到"
+    var targetFrame: CGRect?
     var tickCount = 0
     var driveTickCount = 0
     var resetCount = 0
@@ -582,15 +588,19 @@ final class LegacyTabBarDiagnostics {
     var summary: String {
         func yn(_ value: Bool) -> String { value ? "是" : "否" }
         func num(_ value: CGFloat) -> String { String(format: "%.1f", value) }
-        return "底栏诊断（ios18.7）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
+        var text = "底栏诊断（ios18.8）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
             + " · 底部栏 \(yn(bottomBarEligible)) · 轮询滚动视图 \(trackedScrollViewCount) 个"
             + " · tick \(tickCount) · 驱动帧 \(driveTickCount) · 重置 \(resetCount)"
             + " · 最近offsetY \(num(lastOffsetY)) · 最近dy \(num(lastDy)) · 当前位移 \(num(translation))"
             + " · 应用位移 \(num(appliedTranslation)) · 目标 \(targetViewName)"
+        if let frame = targetFrame {
+            text += " · frame \(num(frame.origin.x)),\(num(frame.origin.y)),\(num(frame.width)),\(num(frame.height))"
+        }
+        return text
     }
 }
 
-// MARK: - Tab bar translation store & visible-bar applier (ios18.7)
+// MARK: - Tab bar translation store & visible-bar applier (ios18.7, locator ios18.8)
 
 /// Shared translation state between the minimize engine and the
 /// applier that moves the bar the user actually sees.
@@ -647,6 +657,32 @@ final class LegacyTabBarTranslationStore: @unchecked Sendable {
 /// transform, so a sunk capsule cannot be tapped and a partially
 /// shown one stays tappable exactly where it is visible — the
 /// property the ios18.5 fix established, preserved here.
+///
+/// ios18.8 locator: identity, not geometry. The ios18.7 build's
+/// diagnostics came back with 当前位移 and 应用位移 in perfect
+/// agreement at 59.3 — and 目标 naming a ListCollectionViewCell.
+/// The locator had grabbed a settings-list cell whose resting frame
+/// happened to fit the geometry window, then faithfully transformed
+/// it while the real capsule never moved. A frame that merely looks
+/// like the bar is not the bar, so the locator now proves identity:
+///   * Hard exclusions: table/collection cells and any subclass
+///     (checked by type and by class name); anything inside a
+///     UIScrollView subtree (the scan prunes scroll subtrees
+///     outright — the capsule floats above content, it is never
+///     inside it); and a cached target caught moving with the
+///     content while it scrolls (a chrome layer's window position
+///     is constant — only our own transform may move it, and the
+///     probe compares resting frames, which a view's own transform
+///     does not shift).
+///   * Positive identity: a visible, shallow descendant of the
+///     window whose subtree carries at least three of the root tab
+///     titles as label text or accessibility labels, on top of the
+///     ios18.7 geometry window.
+///   * No fallback: when nothing passes everything, nothing is
+///     grabbed — 应用位移 stays 0 and 目标 reads 未找到.
+/// The cached target is revalidated against every rule on every
+/// housekeeping tick; a target that stops qualifying is restored
+/// to identity and dropped before any new scan runs.
 private final class LegacyTabBarCapsuleApplier {
     private(set) weak var capsuleView: UIView?
     /// Points the capsule must travel to clear the screen's bottom
@@ -654,7 +690,24 @@ private final class LegacyTabBarCapsuleApplier {
     /// small margin. Recomputed whenever the capsule is (re)located.
     private(set) var travelDistance: CGFloat = 0
 
+    /// Motion probe for the cached target: its resting frame and
+    /// the engine's last-seen scroll offset at the moment that frame
+    /// was recorded. If the offset witness later changes while the
+    /// resting origin moves with it, the "capsule" is content.
+    private var probeFrame: CGRect?
+    private var probeOffsetWitness: CGFloat?
+
     private var store: LegacyTabBarTranslationStore { .shared }
+    private var diag: LegacyTabBarDiagnostics { .shared }
+
+    /// The root tab titles (`RootTab.title`). The capsule's buttons
+    /// carry these as their labels; a candidate's subtree must match
+    /// at least three distinct titles to be considered the bar.
+    private static let tabTitles: Set<String> = ["首页", "分区", "刷动态", "我的", "搜索", "关注"]
+    /// Window-hierarchy depth ceiling for the capsule: the chrome
+    /// sits a few levels under the window, while page content — and
+    /// the cells inside it — sits far deeper.
+    private static let maxDepth = 9
 
     func start() {
         store.onTranslationChanged = { [weak self] value in
@@ -665,32 +718,50 @@ private final class LegacyTabBarCapsuleApplier {
 
     func stop() {
         store.onTranslationChanged = nil
+        releaseTarget(restore: true)
+    }
+
+    /// Drop the held target, optionally restoring its transform
+    /// first so a view we should never have touched (or no longer
+    /// may touch) is left exactly as it was found.
+    private func releaseTarget(restore: Bool) {
+        if restore, let capsule = capsuleView, capsule.transform.ty != 0 {
+            capsule.transform = .identity
+        }
         capsuleView = nil
         travelDistance = 0
+        probeFrame = nil
+        probeOffsetWitness = nil
+        store.appliedTranslation = 0
+        diag.targetViewName = "未找到"
+        diag.targetFrame = nil
     }
 
     /// Locate (or revalidate) the visible floating bar in the given
     /// window. Returns whether a qualifying capsule is currently
-    /// held. Called from the engine's 4 Hz housekeeping tick, so the
-    /// cached view is revalidated cheaply and a full hierarchy scan
-    /// only runs when there is no valid cache.
+    /// held. Called from the engine's 4 Hz housekeeping tick: the
+    /// cached target is revalidated against the full identity rules
+    /// every tick, and a full hierarchy scan only runs when there is
+    /// no valid cache. A target that fails revalidation is restored
+    /// and dropped before the scan, and when the scan finds nothing
+    /// that passes every rule, nothing is grabbed — there is no
+    /// geometric fallback.
     @discardableResult
     func locate(in window: UIWindow?, classicTabBar: UITabBar) -> Bool {
         guard let window else { return false }
-        if let capsule = capsuleView, capsule.window === window,
-           let frame = restingFrame(of: capsule, in: window),
-           qualifies(frame, in: window) {
-            travelDistance = frame.height + (window.bounds.height - frame.maxY) + 2
-            return true
+        if let capsule = capsuleView {
+            if revalidate(capsule, in: window, classicTabBar: classicTabBar) {
+                return true
+            }
+            releaseTarget(restore: true)
         }
-        capsuleView = nil
 
-        var candidates: [(view: UIView, frame: CGRect, score: Int)] = []
-        collectCandidates(from: window, window: window, classicTabBar: classicTabBar, into: &candidates)
-        // When a wrapper and the view it wraps both match the
-        // capsule geometry, keep the outermost: siblings that belong
-        // to the same visual group (a background plate, a shadow
-        // layer) then move together with the buttons.
+        var candidates: [(view: UIView, frame: CGRect, titles: Int, depth: Int)] = []
+        collectCandidates(from: window, window: window, classicTabBar: classicTabBar, depth: 0, into: &candidates)
+        // When a wrapper and the view it wraps both qualify, keep
+        // the outermost: siblings that belong to the same visual
+        // group (a background plate, a shadow layer) then move
+        // together with the buttons.
         let outermost = candidates.filter { candidate in
             !candidates.contains { other in
                 other.view !== candidate.view
@@ -699,18 +770,55 @@ private final class LegacyTabBarCapsuleApplier {
             }
         }
         guard let best = outermost.max(by: { lhs, rhs in
-            if lhs.score != rhs.score { return lhs.score < rhs.score }
+            if lhs.titles != rhs.titles { return lhs.titles < rhs.titles }
+            if lhs.depth != rhs.depth { return lhs.depth > rhs.depth }
             return lhs.frame.width * lhs.frame.height < rhs.frame.width * rhs.frame.height
         }) else {
-            LegacyTabBarDiagnostics.shared.targetViewName = "无"
+            diag.targetViewName = "未找到"
+            diag.targetFrame = nil
             return false
         }
         capsuleView = best.view
         travelDistance = best.frame.height + (window.bounds.height - best.frame.maxY) + 2
-        LegacyTabBarDiagnostics.shared.targetViewName = Self.shortClassName(of: best.view)
+        diag.targetViewName = Self.shortClassName(of: best.view)
+        diag.targetFrame = best.frame
+        probeFrame = best.frame
+        probeOffsetWitness = diag.lastOffsetY
         // A capsule (re)created while the engine holds a translation
         // starts at identity; bring it to the current value at once.
         apply(store.translation)
+        return true
+    }
+
+    /// Full per-tick revalidation of the cached target: same window,
+    /// still visible, geometry still in the window, identity rules
+    /// still satisfied, and — the motion probe — its resting origin
+    /// must not have travelled with the content while the engine's
+    /// scroll-offset witness moved. Any failure releases the target.
+    private func revalidate(_ capsule: UIView, in window: UIWindow, classicTabBar: UITabBar) -> Bool {
+        guard capsule.window === window,
+              !capsule.isHidden, capsule.alpha > 0.01,
+              let frame = restingFrame(of: capsule, in: window),
+              qualifies(frame, in: window),
+              identityCheck(capsule, in: window, classicTabBar: classicTabBar) else {
+            return false
+        }
+        let witness = diag.lastOffsetY
+        if let probe = probeFrame, let probeWitness = probeOffsetWitness {
+            if abs(witness - probeWitness) > 2 {
+                // Content scrolled since the probe frame was taken:
+                // a chrome layer's resting origin cannot have moved.
+                guard abs(frame.origin.y - probe.origin.y) <= 2 else { return false }
+                probeFrame = frame
+                probeOffsetWitness = witness
+            }
+        } else {
+            probeFrame = frame
+            probeOffsetWitness = witness
+        }
+        travelDistance = frame.height + (window.bounds.height - frame.maxY) + 2
+        diag.targetViewName = Self.shortClassName(of: capsule)
+        diag.targetFrame = frame
         return true
     }
 
@@ -781,47 +889,113 @@ private final class LegacyTabBarCapsuleApplier {
             && abs(lhs.width - rhs.width) <= 3 && abs(lhs.height - rhs.height) <= 3
     }
 
+    /// Scan the window for the capsule. Subtrees that cannot
+    /// contain it are pruned, not descended into: scroll views
+    /// (the capsule floats above content, never inside it), cells,
+    /// and the classic bar. Every surviving view must pass the
+    /// geometry window AND the identity check before it is even a
+    /// candidate — geometry alone no longer nominates anything.
     private func collectCandidates(
         from view: UIView,
         window: UIWindow,
         classicTabBar: UITabBar,
-        into result: inout [(view: UIView, frame: CGRect, score: Int)]
+        depth: Int,
+        into result: inout [(view: UIView, frame: CGRect, titles: Int, depth: Int)]
     ) {
         for subview in view.subviews {
-            collectCandidates(from: subview, window: window, classicTabBar: classicTabBar, into: &result)
             guard subview !== classicTabBar,
                   !subview.isDescendant(of: classicTabBar),
                   !(subview is UIScrollView),
-                  !subview.isHidden, subview.alpha > 0.01,
-                  let frame = restingFrame(of: subview, in: window),
-                  qualifies(frame, in: window) else { continue }
-            result.append((subview, frame, score(subview)))
+                  !Self.isCell(subview) else { continue }
+            let subviewDepth = depth + 1
+            if subviewDepth <= Self.maxDepth,
+               !subview.isHidden, subview.alpha > 0.01,
+               let frame = restingFrame(of: subview, in: window),
+               qualifies(frame, in: window),
+               identityCheck(subview, in: window, classicTabBar: classicTabBar) {
+                result.append((subview, frame, matchedTabTitles(in: subview).count, subviewDepth))
+            }
+            collectCandidates(from: subview, window: window, classicTabBar: classicTabBar, depth: subviewDepth, into: &result)
         }
     }
 
-    /// Prefer the candidate that actually contains the tab items:
-    /// a wrapper around the buttons (or the hosting view that draws
-    /// them) over a same-shaped background plate, so the transform
-    /// moves background and buttons together.
-    private func score(_ view: UIView) -> Int {
-        var controls = 0
-        var labels = 0
-        var images = 0
-        countContent(in: view, controls: &controls, labels: &labels, images: &images)
-        var score = 0
-        if controls >= 3 { score += 3 }
-        if labels >= 3 || images >= 3 { score += 2 }
-        let name = NSStringFromClass(type(of: view))
-        if name.contains("TabBar") || name.contains("Hosting") { score += 1 }
-        return score
+    // MARK: Identity (ios18.8)
+
+    /// The identity rules, applied identically to fresh candidates
+    /// and to the cached target on every tick: not the classic bar
+    /// or anything inside it, not a cell, not inside a scroll view,
+    /// shallow in the window hierarchy, and carrying at least three
+    /// of the root tab titles in its subtree.
+    private func identityCheck(_ view: UIView, in window: UIWindow, classicTabBar: UITabBar) -> Bool {
+        guard view !== classicTabBar, !view.isDescendant(of: classicTabBar) else { return false }
+        guard !Self.isCell(view) else { return false }
+        guard !Self.isInsideScrollView(view) else { return false }
+        guard let depth = Self.depth(of: view, in: window), depth <= Self.maxDepth else { return false }
+        guard matchedTabTitles(in: view).count >= 3 else { return false }
+        return true
     }
 
-    private func countContent(in view: UIView, controls: inout Int, labels: inout Int, images: inout Int) {
+    /// Table/collection cells and any subclass — by type, and by
+    /// class name as a belt over private subclasses (SwiftUI's
+    /// ListCollectionViewCell is a UICollectionViewCell subclass,
+    /// but the name check keeps the exclusion honest even where the
+    /// type check's class cluster surprises).
+    private static func isCell(_ view: UIView) -> Bool {
+        if view is UITableViewCell || view is UICollectionViewCell { return true }
+        let name = NSStringFromClass(type(of: view))
+        return name.contains("CollectionViewCell") || name.contains("TableViewCell")
+    }
+
+    /// Whether the view sits anywhere inside a scroll view's
+    /// subtree (itself included): content territory, where the
+    /// floating chrome can never live.
+    private static func isInsideScrollView(_ view: UIView) -> Bool {
+        var current: UIView? = view
+        while let node = current {
+            if node is UIScrollView { return true }
+            current = node.superview
+        }
+        return false
+    }
+
+    /// Number of superview hops from the view up to the window, or
+    /// nil when the view is not in that window's hierarchy at all.
+    private static func depth(of view: UIView, in window: UIWindow) -> Int? {
+        var depth = 0
+        var current: UIView? = view
+        while let node = current {
+            if node === window { return depth }
+            depth += 1
+            current = node.superview
+        }
+        return nil
+    }
+
+    /// The distinct root tab titles found in the view's subtree, as
+    /// label text, button titles, or accessibility labels. An exact
+    /// match counts; so does a title followed by a short suffix, as
+    /// accessibility labels may carry one ("首页" plus a state tail).
+    private func matchedTabTitles(in view: UIView) -> Set<String> {
+        var texts: Set<String> = []
+        collectTexts(in: view, into: &texts)
+        return Self.tabTitles.filter { title in
+            texts.contains { text in
+                text == title || (text.hasPrefix(title) && text.count - title.count <= 6)
+            }
+        }
+    }
+
+    private func collectTexts(in view: UIView, into texts: inout Set<String>) {
+        func add(_ raw: String?) {
+            guard let raw else { return }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { texts.insert(trimmed) }
+        }
+        if let label = view as? UILabel { add(label.text) }
+        if let button = view as? UIButton { add(button.title(for: .normal)) }
+        add(view.accessibilityLabel)
         for subview in view.subviews {
-            if subview is UIControl { controls += 1 }
-            if subview is UILabel { labels += 1 }
-            if subview is UIImageView { images += 1 }
-            countContent(in: subview, controls: &controls, labels: &labels, images: &images)
+            collectTexts(in: subview, into: &texts)
         }
     }
 
@@ -917,6 +1091,20 @@ private final class LegacyTabBarCapsuleApplier {
 // located by geometry in the window hierarchy. Scroll discovery,
 // the state machine, the snap, and the glass background are
 // unchanged from ios18.6.
+//
+// ios18.8 changes (the ios18.7 build's diagnostics came back with
+// 当前位移 and 应用位移 agreeing at 59.3 while the visible bar sat
+// still — 目标 named a ListCollectionViewCell): geometry alone
+// nominates impostors, so the applier's locator now proves identity
+// before it grabs anything. Cells and anything inside a scroll view
+// subtree are hard-excluded, a candidate's subtree must carry at
+// least three of the root tab titles, the cached target is fully
+// revalidated every tick (including a motion probe: a target whose
+// resting origin travels with the scrolling content is content, not
+// chrome, and is restored and dropped), and when nothing passes
+// every rule the locator holds nothing and reports 未找到 instead
+// of settling for a geometric lookalike. The drive chain, the
+// shared store, and the state machine are unchanged from ios18.7.
 
 private struct LegacyTabBarMinimizeModifier: ViewModifier {
     let behavior: LegacyTabBarMinimizeBehavior
