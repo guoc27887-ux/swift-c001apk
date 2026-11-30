@@ -205,7 +205,7 @@ public final class LegacyGlassBackdropUIView: UIView {
     }
 
     @MainActor
-    private static func makeLensMeshTransform() -> NSObject? {
+    private static func makeLensMeshTransform() -> AnyObject? {
         guard let meshClass = NSClassFromString("CAMeshTransform") else {
             return nil
         }
@@ -216,6 +216,9 @@ public final class LegacyGlassBackdropUIView: UIView {
             return nil
         }
         let implementation = method_getImplementation(method)
+        // NOTE: the depth-normalization argument is typed as AnyObject?
+        // (passed as nil) — Optional<NSString> is not representable in a
+        // @convention(c) signature, and with all z == 0 the value is moot.
         typealias MeshFactory = @convention(c) (
             AnyClass,
             Selector,
@@ -223,9 +226,9 @@ public final class LegacyGlassBackdropUIView: UIView {
             UnsafeMutablePointer<MeshVertex>,
             UInt,
             UnsafeMutablePointer<MeshFace>,
-            NSString?
-        ) -> NSObject?
-        let factory = unsafeBitCast(implementation, to: MeshFactory.self)
+            AnyObject?
+        ) -> AnyObject?
+        let factory: MeshFactory = unsafeBitCast(implementation, to: MeshFactory.self)
 
         // 4×4 grid in unit space. Interior vertices stay identity; border
         // vertices are pulled ~3.5% toward the center so the sampled
