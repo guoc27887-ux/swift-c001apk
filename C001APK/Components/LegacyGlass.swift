@@ -531,6 +531,52 @@ private struct LegacyScrollEdgeFadeModifier: ViewModifier {
     }
 }
 
+// MARK: - Tab bar minimize diagnostics (ios18.6)
+
+/// Live snapshot of the tab bar minimize engine's internals, rendered
+/// as a small read-only text block under the minimize toggle in
+/// Settings ("底栏随页面滑动自动收起").
+///
+/// Why this exists: three on-device builds in a row failed silently in
+/// three different ways (the observation chain latched onto a scroll
+/// view whose offset never changes; the interaction flag desynced and
+/// killed tab taps; the drive signal never reached the handler at
+/// all), and with no iOS device available locally there was no way to
+/// tell which stage of the pipeline was dead. The engine therefore
+/// publishes its vital signs here — whether it attached, whether it
+/// found the tab bar controller, whether the bar qualifies as a
+/// bottom bar, how many scroll views it is polling, the last offset
+/// and delta it saw, the current bar translation, and how often its
+/// housekeeping tick and frame drive loop have run. One screenshot of
+/// the settings page identifies the dead stage. Everything is written
+/// from the main thread only (the engine never leaves it); the
+/// settings page polls the summary while it is visible.
+final class LegacyTabBarDiagnostics {
+    static let shared = LegacyTabBarDiagnostics()
+
+    var engineAttached = false
+    var tabBarControllerFound = false
+    var bottomBarEligible = false
+    var trackedScrollViewCount = 0
+    var lastOffsetY: CGFloat = 0
+    var lastDy: CGFloat = 0
+    var translation: CGFloat = 0
+    var tickCount = 0
+    var driveTickCount = 0
+    var resetCount = 0
+
+    private init() {}
+
+    var summary: String {
+        func yn(_ value: Bool) -> String { value ? "是" : "否" }
+        func num(_ value: CGFloat) -> String { String(format: "%.1f", value) }
+        return "底栏诊断（ios18.6）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
+            + " · 底部栏 \(yn(bottomBarEligible)) · 轮询滚动视图 \(trackedScrollViewCount) 个"
+            + " · tick \(tickCount) · 驱动帧 \(driveTickCount) · 重置 \(resetCount)"
+            + " · 最近offsetY \(num(lastOffsetY)) · 最近dy \(num(lastDy)) · 当前位移 \(num(translation))"
+    }
+}
+
 // MARK: - Tab bar minimize behavior (real iOS 18 implementation)
 //
 // iOS 26's `.tabBarMinimizeBehavior(.onScrollDown)` slides the tab bar
@@ -550,14 +596,15 @@ private struct LegacyScrollEdgeFadeModifier: ViewModifier {
 // changes (or onto nothing), and every retarget reset the accumulator.
 // This version removes picking from the critical path:
 //
-//   * The engine passively observes EVERY plausible vertical scroll
-//     view in the visible tab's hierarchy (string-based KVO; views
-//     that leave the hierarchy are unregistered within one tick).
-//     Whichever
-//     view's contentOffset actually changes drives the bar, so there
-//     is no "wrong view" failure mode. A 4 Hz timer additionally polls
-//     the tracked offsets and feeds any drift through the same handler
-//     as a fallback if KVO ever misses a change.
+//   * The engine tracks EVERY plausible vertical scroll view in the
+//     visible tab's hierarchy (the set is rescanned by a 4 Hz
+//     housekeeping tick; views that leave the hierarchy are dropped
+//     within one tick). Whichever view's contentOffset actually
+//     changes drives the bar, so there is no "wrong view" failure
+//     mode. A CADisplayLink polls the tracked offsets every frame as
+//     the primary driver (see the ios18.6 note below); string-based
+//     KVO on the same views feeds the same handler as an auxiliary
+//     signal, but nothing depends on it firing.
 //   * The bar follows the finger: each offset delta moves the bar by
 //     the same amount, clamped to [0, bar height], applied directly to
 //     the tab bar's transform with no animation. When scrolling comes
@@ -576,6 +623,25 @@ private struct LegacyScrollEdgeFadeModifier: ViewModifier {
 // floating directly over scrolling content — because neither the app
 // nor SwiftUI's default supplies a scroll-edge appearance for it.
 // See `applyGlassAppearanceIfNeeded`.
+//
+// ios18.6 changes (the build above never moved the bar on a real
+// device — clicks worked, the glass worked, the bar simply never
+// translated): the drive path no longer depends on KVO at all. A
+// CADisplayLink registered in the run loop's .common modes — so it
+// keeps firing while the run loop is in tracking mode mid-scroll —
+// polls the tracked scroll views' current contentOffset every frame
+// and feeds any drift through the same delta handler; KVO remains
+// only as an auxiliary signal. The display link also re-asserts the
+// bar's transform from the current translation every frame (outside
+// a snap animation), so a system layout pass that clears the
+// transform cannot silently undo the bar's position. Tab switches
+// still reset immediately, but a change of the navigation stack's
+// top view controller must survive two consecutive housekeeping
+// ticks before it resets the bar — a SwiftUI hosting controller can
+// be swapped without any navigation happening, and resetting on
+// every swap pins the bar to shown forever. Finally, the engine
+// publishes its vital signs to `LegacyTabBarDiagnostics`, shown in
+// Settings, so a silent failure names its own dead stage.
 
 private struct LegacyTabBarMinimizeModifier: ViewModifier {
     let behavior: LegacyTabBarMinimizeBehavior
@@ -695,6 +761,9 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     // MARK: Housekeeping state
 
     private var tickTimer: Timer?
+    /// Frame-rate drive loop; see `driveTick`. Registered in the run
+    /// loop's .common modes so it keeps firing during scroll tracking.
+    private var displayLink: CADisplayLink?
     private var snapTimer: Timer?
     /// How many times the snap has been deferred because a tracked
     /// scroll view still claims to be moving. Capped so the bar always
@@ -703,6 +772,11 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     private var snapDeferCount = 0
     private weak var lastSelectedViewController: UIViewController?
     private weak var lastTopViewController: UIViewController?
+    /// A not-yet-believed change of the stack's top view controller:
+    /// it must be seen on two consecutive ticks before it resets the
+    /// bar (see the note in `tick`).
+    private weak var pendingTopViewController: UIViewController?
+    private var topChangeStreak = 0
     private var bottomBarEligible = false
     private var barHiddenBySwiftUI = false
 
@@ -727,6 +801,7 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
 
     deinit {
         tickTimer?.invalidate()
+        displayLink?.invalidate()
         snapTimer?.invalidate()
         for tracker in trackers.values where tracker.isObserving {
             tracker.scrollView?.removeObserver(self, forKeyPath: "contentOffset", context: &Self.kvoContext)
@@ -735,6 +810,7 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
 
     func attach(anchor: UIView) {
         anchorView = anchor
+        LegacyTabBarDiagnostics.shared.engineAttached = true
         if tickTimer == nil {
             let timer = Timer(timeInterval: Self.tickInterval, repeats: true) { [weak self] _ in
                 self?.tick()
@@ -742,12 +818,20 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
             RunLoop.main.add(timer, forMode: .common)
             tickTimer = timer
         }
+        if displayLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(driveTick))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
         tick()
     }
 
     func detach() {
+        LegacyTabBarDiagnostics.shared.engineAttached = false
         tickTimer?.invalidate()
         tickTimer = nil
+        displayLink?.invalidate()
+        displayLink = nil
         snapTimer?.invalidate()
         snapTimer = nil
         removeAllTrackers()
@@ -761,7 +845,14 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
 
     private func resolveTabBarController() -> UITabBarController? {
         if let tabBarController {
-            return tabBarController
+            // Drop a stale cache: a controller whose view has left the
+            // window while the anchor lives in one belongs to a
+            // hierarchy that is gone; keeping it would gate every
+            // later stage on a dead object.
+            if tabBarController.viewIfLoaded?.window != nil || anchorView?.window == nil {
+                return tabBarController
+            }
+            self.tabBarController = nil
         }
         guard let anchorView else { return nil }
         var responder: UIResponder? = anchorView
@@ -776,6 +867,18 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
            let controller = findTabBarController(in: root) {
             tabBarController = controller
             return controller
+        }
+        // Last resort: search every window in the anchor's scene, not
+        // just the anchor's own window (the root tab hierarchy can
+        // live in a sibling window during scene setup).
+        if let scene = anchorView.window?.windowScene {
+            for window in scene.windows {
+                if let root = window.rootViewController,
+                   let controller = findTabBarController(in: root) {
+                    tabBarController = controller
+                    return controller
+                }
+            }
         }
         return nil
     }
@@ -810,7 +913,13 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     // MARK: Periodic housekeeping
 
     private func tick() {
-        guard let controller = resolveTabBarController() else { return }
+        let diag = LegacyTabBarDiagnostics.shared
+        diag.tickCount += 1
+        guard let controller = resolveTabBarController() else {
+            diag.tabBarControllerFound = false
+            return
+        }
+        diag.tabBarControllerFound = true
         applyGlassAppearanceIfNeeded(controller)
         let tabBar = controller.tabBar
         let window = controller.view.window
@@ -842,20 +951,55 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         }
 
         updateEligibility(controller)
+        diag.bottomBarEligible = bottomBarEligible
 
         let selected = controller.selectedViewController
         let top = topViewController(for: selected)
-        if selected !== lastSelectedViewController || top !== lastTopViewController {
+        if selected !== lastSelectedViewController {
+            // Tab switch: the identity is reliable, reset at once.
             lastSelectedViewController = selected
             lastTopViewController = top
+            pendingTopViewController = nil
+            topChangeStreak = 0
             resetBarState()
             rescanScrollViews(controller)
+            diag.trackedScrollViewCount = trackers.count
             return
+        }
+        if top !== lastTopViewController {
+            // A push/pop changes the stack's top and must reset the
+            // bar — but a SwiftUI hosting controller can also be
+            // swapped with no navigation happening at all, and
+            // resetting on every swap pins the bar to shown forever
+            // (one of the ways the previous build could never move).
+            // Believe the change only once the same new top survives
+            // two consecutive ticks; until then fall through and keep
+            // driving with the freshly rescanned trackers.
+            if top === pendingTopViewController {
+                topChangeStreak += 1
+            } else {
+                pendingTopViewController = top
+                topChangeStreak = 1
+            }
+            if topChangeStreak >= 2 {
+                lastTopViewController = top
+                pendingTopViewController = nil
+                topChangeStreak = 0
+                resetBarState()
+                rescanScrollViews(controller)
+                diag.trackedScrollViewCount = trackers.count
+                return
+            }
+        } else {
+            pendingTopViewController = nil
+            topChangeStreak = 0
         }
 
         rescanScrollViews(controller)
+        diag.trackedScrollViewCount = trackers.count
         pollTrackedOffsets()
         syncGlassBackdropFrame(controller)
+        diag.translation = translation
 
         // Rotation while partially translated: re-apply so the
         // translation clamps to the bar's new height.
@@ -966,9 +1110,10 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         trackers.removeAll()
     }
 
-    /// Fallback driver: if KVO missed an offset change for a tracked
-    /// view, the tick notices the drift and feeds it through the same
-    /// handler, so the bar still responds (at worst at tick cadence).
+    /// Polling driver: read every tracked view's current offset and
+    /// feed any drift through the delta handler. Used by both the
+    /// housekeeping tick and the frame drive loop below, so an offset
+    /// change is picked up whether or not KVO ever fires for it.
     private func pollTrackedOffsets() {
         for tracker in trackers.values {
             guard let scrollView = tracker.scrollView else { continue }
@@ -978,12 +1123,49 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         }
     }
 
+    /// Frame-rate drive loop (ios18.6): the engine's PRIMARY driver.
+    /// The previous builds put the critical path on KVO notifications
+    /// for `contentOffset`, with this poll as a 4 Hz fallback behind
+    /// two gates in `tick()`; on a real device the bar never moved,
+    /// and a SwiftUI-bridged scroll view moving its offset without a
+    /// KVO notification is enough to explain that on its own. The
+    /// display link is registered in the run loop's .common modes, so
+    /// unlike a .default-mode timer it keeps firing while the run
+    /// loop is in tracking mode during a scroll. Every frame it polls
+    /// the tracked offsets directly and re-asserts the bar's
+    /// transform from the current translation, so neither a silent
+    /// scroll view nor a layout pass that clears the transform can
+    /// leave the bar stuck at shown.
+    @objc private func driveTick() {
+        let diag = LegacyTabBarDiagnostics.shared
+        diag.driveTickCount += 1
+        guard let controller = tabBarController,
+              !barHiddenBySwiftUI,
+              !controller.tabBar.isHidden,
+              bottomBarEligible else { return }
+        pollTrackedOffsets()
+        // Re-assert the transform — but not during a snap: the snap
+        // animation owns the transform until it completes (its model
+        // value is already the target translation, so re-asserting
+        // would jump the bar straight to the end state).
+        if !isSnapping {
+            let tabBar = controller.tabBar
+            if tabBar.transform.ty != translation {
+                tabBar.transform = translation > 0
+                    ? CGAffineTransform(translationX: 0, y: translation)
+                    : .identity
+            }
+        }
+        diag.translation = translation
+    }
+
     // MARK: Follow-the-finger driving
 
     private func handleOffsetChange(of scrollView: UIScrollView, tracker: ScrollTracker) {
         let newY = scrollView.contentOffset.y
         let previousY = tracker.lastOffsetY
         tracker.lastOffsetY = newY
+        LegacyTabBarDiagnostics.shared.lastOffsetY = newY
 
         guard let controller = tabBarController,
               !barHiddenBySwiftUI,
@@ -1022,6 +1204,7 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         )
         let effectiveDy = min(max(newY, topY), maxY) - min(max(previousY, topY), maxY)
         guard effectiveDy != 0 else { return }
+        LegacyTabBarDiagnostics.shared.lastDy = effectiveDy
 
         switch behavior {
         case .onScrollDown, .automatic:
@@ -1043,6 +1226,7 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         let maxTranslation = tabBar.bounds.height
         let clamped = min(max(newValue, 0), maxTranslation)
         translation = clamped
+        LegacyTabBarDiagnostics.shared.translation = clamped
 
         let windowBottomInset = controller.view.window?.safeAreaInsets.bottom ?? 0
         // The bar's contribution to the content safe area beyond the
@@ -1099,6 +1283,9 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     }
 
     private func resetBarState() {
+        let diag = LegacyTabBarDiagnostics.shared
+        diag.resetCount += 1
+        diag.translation = 0
         cancelPendingSnap()
         isSnapping = false
         translation = 0

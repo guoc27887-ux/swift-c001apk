@@ -8,6 +8,7 @@ public struct SettingsView: View {
     @State private var showClearCacheDialog = false
     @State private var showTabEditor = false
     @State private var showRootTabEditor = false
+    @State private var tabBarDiagnosticsText = LegacyTabBarDiagnostics.shared.summary
     @State private var isCheckingUpdate = false
     @State private var latestRelease: AppReleaseInfo?
     @State private var showReleaseAlert = false
@@ -47,6 +48,20 @@ public struct SettingsView: View {
                     showRootTabEditor = true
                 }
 
+                Toggle("底栏随页面滑动自动收起", isOn: $settings.minimizeTabBarOnScroll)
+                // ios18.6 诊断用：底栏收起引擎的实时状态（挂载/轮询到的
+                // 滚动视图/最近偏移/当前位移/循环计数），小号灰字只读，
+                // 页面可见时每 0.5 秒刷新一次。引擎侧见
+                // LegacyTabBarDiagnostics。
+                Text(tabBarDiagnosticsText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .task {
+                        while !Task.isCancelled {
+                            tabBarDiagnosticsText = LegacyTabBarDiagnostics.shared.summary
+                            try? await Task.sleep(for: .milliseconds(500))
+                        }
+                    }
                 Toggle("不写东西（隐藏主页发布按钮）", isOn: $settings.hideHomePublishButton)
                 Toggle("触感反馈", isOn: $settings.enableHapticFeedback)
             }
