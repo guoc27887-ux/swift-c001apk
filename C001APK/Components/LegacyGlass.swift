@@ -972,7 +972,7 @@ private final class LegacyTabBarCapsuleApplier {
     }
 
     /// The distinct root tab titles found in the view's subtree, as
-    /// label text, button titles, or accessibility labels. An exact
+    /// label text or accessibility labels. An exact
     /// match counts; so does a title followed by a short suffix, as
     /// accessibility labels may carry one ("首页" plus a state tail).
     private func matchedTabTitles(in view: UIView) -> Set<String> {
@@ -992,7 +992,10 @@ private final class LegacyTabBarCapsuleApplier {
             if !trimmed.isEmpty { texts.insert(trimmed) }
         }
         if let label = view as? UILabel { add(label.text) }
-        if let button = view as? UIButton { add(button.title(for: .normal)) }
+        // (No UIButton.title(for:) read: in this SDK that getter is
+        // main-actor isolated and this locator is deliberately
+        // nonisolated; a button's accessibility label mirrors its
+        // title, so the identity check loses nothing.)
         add(view.accessibilityLabel)
         for subview in view.subviews {
             collectTexts(in: subview, into: &texts)
