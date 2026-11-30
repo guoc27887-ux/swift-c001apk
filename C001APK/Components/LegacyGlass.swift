@@ -657,7 +657,9 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         }
     }
 
-    private static var kvoContext = 0
+    /// KVO context token: only its address is ever used, the value is
+    /// never mutated, hence the explicit concurrency opt-out.
+    private nonisolated(unsafe) static var kvoContext = 0
 
     private var trackers: [ObjectIdentifier: ScrollTracker] = [:]
 
