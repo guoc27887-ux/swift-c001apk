@@ -534,8 +534,9 @@ private struct LegacyScrollEdgeFadeModifier: ViewModifier {
 // This version removes picking from the critical path:
 //
 //   * The engine passively observes EVERY plausible vertical scroll
-//     view in the visible tab's hierarchy (block-based KVO, which
-//     invalidates itself if SwiftUI tears a view down). Whichever
+//     view in the visible tab's hierarchy (string-based KVO; views
+//     that leave the hierarchy are unregistered within one tick).
+//     Whichever
 //     view's contentOffset actually changes drives the bar, so there
 //     is no "wrong view" failure mode. A 4 Hz timer additionally polls
 //     the tracked offsets and feeds any drift through the same handler
@@ -636,26 +637,27 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
 
     // MARK: Scroll observation
 
-    /// One observed scroll view. Block-based KVO invalidates the
-    /// observation automatically if the observed view is deallocated,
-    /// which matters under SwiftUI: page scroll views are torn down
-    /// and rebuilt as the user pages around, and a dangling classic-KVO
-    /// registration would crash instead.
+    /// One observed scroll view. Observation uses classic string-based
+    /// KVO: in the current SDK `contentOffset` is main-actor isolated
+    /// (even forming the key path outside a main-actor context is an
+    /// error) and the block-based KVO handler is `@Sendable` (capturing
+    /// the engine in it is a data-race error), so the string form is
+    /// the only route that compiles. Its dangling-registration risk is
+    /// bounded by the tick: a scroll view that leaves the visible
+    /// hierarchy is unregistered within one tick, well before SwiftUI
+    /// would deallocate it.
     private final class ScrollTracker {
         weak var scrollView: UIScrollView?
-        var observation: NSKeyValueObservation?
+        var isObserving = false
         var lastOffsetY: CGFloat
 
         init(scrollView: UIScrollView) {
             self.scrollView = scrollView
             self.lastOffsetY = scrollView.contentOffset.y
         }
-
-        func invalidate() {
-            observation?.invalidate()
-            observation = nil
-        }
     }
+
+    private static var kvoContext = 0
 
     private var trackers: [ObjectIdentifier: ScrollTracker] = [:]
 
@@ -702,7 +704,9 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     deinit {
         tickTimer?.invalidate()
         snapTimer?.invalidate()
-        for tracker in trackers.values { tracker.invalidate() }
+        for tracker in trackers.values where tracker.isObserving {
+            tracker.scrollView?.removeObserver(self, forKeyPath: "contentOffset", context: &Self.kvoContext)
+        }
     }
 
     func attach(anchor: UIView) {
@@ -861,25 +865,47 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
 
         let staleIDs = trackers.keys.filter { !candidateIDs.contains($0) }
         for id in staleIDs {
-            trackers[id]?.invalidate()
+            if let tracker = trackers[id] {
+                stopTracking(tracker)
+            }
             trackers[id] = nil
         }
         for scrollView in candidates {
             let id = ObjectIdentifier(scrollView)
             guard trackers[id] == nil else { continue }
             let tracker = ScrollTracker(scrollView: scrollView)
-            // In the current SDK `contentOffset` is main-actor
-            // isolated, so even forming the key path requires a
-            // main-actor context. The rescan only ever runs on the
-            // main thread (tick / attach), so assume it.
-            MainActor.assumeIsolated {
-                tracker.observation = scrollView.observe(\.contentOffset, options: []) { [weak self, weak tracker] view, _ in
-                    guard let self, let tracker else { return }
-                    self.handleOffsetChange(of: view, tracker: tracker)
-                }
-            }
             trackers[id] = tracker
+            startTracking(tracker, scrollView: scrollView)
         }
+    }
+
+    private func startTracking(_ tracker: ScrollTracker, scrollView: UIScrollView) {
+        guard !tracker.isObserving else { return }
+        scrollView.addObserver(self, forKeyPath: "contentOffset", options: [], context: &Self.kvoContext)
+        tracker.isObserving = true
+    }
+
+    private func stopTracking(_ tracker: ScrollTracker) {
+        guard tracker.isObserving else { return }
+        tracker.isObserving = false
+        tracker.scrollView?.removeObserver(self, forKeyPath: "contentOffset", context: &Self.kvoContext)
+    }
+
+    override func observeValue(
+        forKeyPath keyPath: String?,
+        of object: Any?,
+        change: [NSKeyValueChangeKey: Any]?,
+        context: UnsafeMutableRawPointer?
+    ) {
+        guard context == &Self.kvoContext,
+              keyPath == "contentOffset",
+              let scrollView = object as? UIScrollView,
+              let tracker = trackers[ObjectIdentifier(scrollView)],
+              tracker.scrollView === scrollView else {
+            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+            return
+        }
+        handleOffsetChange(of: scrollView, tracker: tracker)
     }
 
     private func isTrackableCandidate(_ scrollView: UIScrollView) -> Bool {
@@ -903,7 +929,7 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     }
 
     private func removeAllTrackers() {
-        for tracker in trackers.values { tracker.invalidate() }
+        for tracker in trackers.values { stopTracking(tracker) }
         trackers.removeAll()
     }
 
