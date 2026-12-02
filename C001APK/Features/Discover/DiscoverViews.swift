@@ -2729,74 +2729,69 @@ public struct CollectionDetailView: View {
 
     @ToolbarContentBuilder
     private func collectionToolbar(proxy: ScrollViewProxy, coverURL: String, hasLocalFolder: Bool, localEntries: [LocalFavoriteEntry], localOnlyCount: Int, fallbackIcon: String, fallbackColor: Color) -> some ToolbarContent {
-        if showCollapsedNavToolbar {
-            if let collection {
-                collectionToolbarContent(collection: collection, proxy: proxy, coverURL: coverURL, localOnlyCount: localOnlyCount, fallbackIcon: fallbackIcon, fallbackColor: fallbackColor)
-            } else if hasLocalFolder {
-                localToolbarContent(proxy: proxy, coverURL: coverURL, localEntries: localEntries, fallbackIcon: fallbackIcon, fallbackColor: fallbackColor)
-            } else if !isLocalOnlyRoute {
-                cloudToolbarContent(proxy: proxy, coverURL: coverURL, fallbackIcon: fallbackIcon, fallbackColor: fallbackColor)
-            }
+        if let content = collapsedNavToolbarContent(proxy: proxy, coverURL: coverURL, hasLocalFolder: hasLocalFolder, localEntries: localEntries, localOnlyCount: localOnlyCount, fallbackIcon: fallbackIcon, fallbackColor: fallbackColor) {
+            content
         }
     }
 
-    // ios18.11 build fix (continued): the three toolbar branches were
-    // one builder expression and still exceeded the type-check budget;
-    // each branch is now its own builder function. Verbatim content.
-    @ToolbarContentBuilder
-    private func collectionToolbarContent(collection: CollectionItem, proxy: ScrollViewProxy, coverURL: String, localOnlyCount: Int, fallbackIcon: String, fallbackColor: Color) -> some ToolbarContent {
-        CollapsedNavEntityToolbar(
-            avatarURL: coverURL,
-            primaryLine: "\(max(collection.itemNum, cloudFeedIDSet.count) + localOnlyCount) 项内容",
-            secondaryLine: "\(Formatting.count(collection.followNum)) 关注",
-            isFollowed: collection.isFollowed,
-            showFollowButton: true,
-            isDisabled: isTogglingFollow,
-            fallbackSystemImage: fallbackIcon,
-            fallbackTint: fallbackColor,
-            onTapAvatar: {
-                withAnimation(.snappy) { proxy.scrollTo("col-top-\(selectedTabID)", anchor: .top) }
-            },
-            onTapFollow: {
-                Task { await toggleFollow(collection) }
-            }
-        )
-    }
-
-    @ToolbarContentBuilder
-    private func localToolbarContent(proxy: ScrollViewProxy, coverURL: String, localEntries: [LocalFavoriteEntry], fallbackIcon: String, fallbackColor: Color) -> some ToolbarContent {
-        CollapsedNavEntityToolbar(
-            avatarURL: coverURL,
-            primaryLine: "\(localEntries.count) 条本机收藏",
-            secondaryLine: effectiveTitle,
-            isFollowed: false,
-            showFollowButton: false,
-            isDisabled: false,
-            fallbackSystemImage: fallbackIcon,
-            fallbackTint: fallbackColor,
-            onTapAvatar: {
-                withAnimation(.snappy) { proxy.scrollTo("col-top-\(selectedTabID)", anchor: .top) }
-            },
-            onTapFollow: {}
-        )
-    }
-
-    @ToolbarContentBuilder
-    private func cloudToolbarContent(proxy: ScrollViewProxy, coverURL: String, fallbackIcon: String, fallbackColor: Color) -> some ToolbarContent {
-        CollapsedNavEntityToolbar(
-            avatarURL: coverURL,
-            primaryLine: effectiveTitle,
-            secondaryLine: "云端收藏夹",
-            isFollowed: false,
-            showFollowButton: false,
-            isDisabled: false,
-            fallbackSystemImage: fallbackIcon,
-            fallbackTint: fallbackColor,
-            onTapAvatar: {
-                withAnimation(.snappy) { proxy.scrollTo("col-top-\(selectedTabID)", anchor: .top) }
-            },
-            onTapFollow: {}
-        )
+    // ios18.11 build fix (continued): the collapsed toolbar's three
+    // branches timed out the CI compiler both inline in the body and
+    // as ToolbarContentBuilder functions (nested opaque builder
+    // results). CollapsedNavEntityToolbar is a concrete struct, so
+    // the branch selection now happens in a plain function returning
+    // an optional value and the builder above is trivial. The three
+    // constructions are verbatim from upstream.
+    private func collapsedNavToolbarContent(proxy: ScrollViewProxy, coverURL: String, hasLocalFolder: Bool, localEntries: [LocalFavoriteEntry], localOnlyCount: Int, fallbackIcon: String, fallbackColor: Color) -> CollapsedNavEntityToolbar? {
+        guard showCollapsedNavToolbar else { return nil }
+        if let collection {
+            return CollapsedNavEntityToolbar(
+                avatarURL: coverURL,
+                primaryLine: "\(max(collection.itemNum, cloudFeedIDSet.count) + localOnlyCount) 项内容",
+                secondaryLine: "\(Formatting.count(collection.followNum)) 关注",
+                isFollowed: collection.isFollowed,
+                showFollowButton: true,
+                isDisabled: isTogglingFollow,
+                fallbackSystemImage: fallbackIcon,
+                fallbackTint: fallbackColor,
+                onTapAvatar: {
+                    withAnimation(.snappy) { proxy.scrollTo("col-top-\(selectedTabID)", anchor: .top) }
+                },
+                onTapFollow: {
+                    Task { await toggleFollow(collection) }
+                }
+            )
+        } else if hasLocalFolder {
+            return CollapsedNavEntityToolbar(
+                avatarURL: coverURL,
+                primaryLine: "\(localEntries.count) 条本机收藏",
+                secondaryLine: effectiveTitle,
+                isFollowed: false,
+                showFollowButton: false,
+                isDisabled: false,
+                fallbackSystemImage: fallbackIcon,
+                fallbackTint: fallbackColor,
+                onTapAvatar: {
+                    withAnimation(.snappy) { proxy.scrollTo("col-top-\(selectedTabID)", anchor: .top) }
+                },
+                onTapFollow: {}
+            )
+        } else if !isLocalOnlyRoute {
+            return CollapsedNavEntityToolbar(
+                avatarURL: coverURL,
+                primaryLine: effectiveTitle,
+                secondaryLine: "云端收藏夹",
+                isFollowed: false,
+                showFollowButton: false,
+                isDisabled: false,
+                fallbackSystemImage: fallbackIcon,
+                fallbackTint: fallbackColor,
+                onTapAvatar: {
+                    withAnimation(.snappy) { proxy.scrollTo("col-top-\(selectedTabID)", anchor: .top) }
+                },
+                onTapFollow: {}
+            )
+        }
+        return nil
     }
 
     public var body: some View {
