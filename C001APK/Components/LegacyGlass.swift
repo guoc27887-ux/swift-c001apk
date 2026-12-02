@@ -2501,7 +2501,7 @@ public extension View {
 /// `.expanded`: the accessory renders as its own bar floating
 /// above the tab bar, which is the layout
 /// `FeedDetailBottomAccessory`'s non-inline metrics describe.
-public enum LegacyTabViewBottomAccessoryPlacement: Equatable {
+public enum LegacyTabViewBottomAccessoryPlacement: Equatable, Sendable {
     case inline
     case expanded
 }
