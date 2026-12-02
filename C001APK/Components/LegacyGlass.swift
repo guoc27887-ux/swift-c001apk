@@ -594,6 +594,8 @@ final class LegacyTabBarDiagnostics {
     var targetMethod = ""
     var probeSummary = ""
     var hitBarSummary = "无"
+    /// ios18.11: capsule glass state (未装 / 已装 / 已装+选中N).
+    var glassSummary = "未装"
     var tickCount = 0
     var driveTickCount = 0
     var resetCount = 0
@@ -612,12 +614,13 @@ final class LegacyTabBarDiagnostics {
             }
             return targetViewName
         }()
-        var text = "底栏诊断（ios18.10）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
+        var text = "底栏诊断（ios18.11）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
             + " · 底部栏 \(yn(bottomBarEligible)) · 轮询滚动视图 \(trackedScrollViewCount) 个"
             + " · tick \(tickCount) · 驱动帧 \(driveTickCount) · 重置 \(resetCount)"
             + " · 最近offsetY \(num(lastOffsetY)) · 最近dy \(num(lastDy)) · 当前位移 \(num(translation))"
             + " · 应用位移 \(num(appliedTranslation)) · 目标 \(targetText)"
             + " · 命中栏 \(hitBarSummary)"
+            + " · 玻璃 \(glassSummary)"
         if let frame = targetFrame {
             text += " · frame \(num(frame.origin.x)),\(num(frame.origin.y)),\(num(frame.width)),\(num(frame.height))"
         }
@@ -774,6 +777,20 @@ private final class LegacyTabBarCapsuleApplier {
     /// buttons live in the bar even when the adopted target wraps
     /// only some of them.
     private weak var targetBar: UITabBar?
+    /// ios18.11 capsule glass (WCTabBarGlass recipe): a real
+    /// LegacyGlassBackdropUIView installed INSIDE the adopted
+    /// capsule as its bottom subview, the capsule's own background
+    /// plates hidden while it is installed, and a selection pill
+    /// riding above the backdrop under the buttons. All three are
+    /// children of the capsule, so the minimize transform carries
+    /// them with the bar — nothing to re-sync per frame except the
+    /// pill's target button.
+    private weak var glassBackdrop: LegacyGlassBackdropUIView?
+    private weak var selectionPill: UIView?
+    private var glassFrame: CGRect = .zero
+    private var hiddenPlates: [(view: UIView, wasHidden: Bool)] = []
+    private var savedBarAppearance: (standard: UITabBarAppearance, scrollEdge: UITabBarAppearance?)?
+    private var pillIndex = -1
     /// Full-scan throttle (ios18.9): while nothing is held, a full
     /// locate attempt (hit-test probes + identity scan) runs at
     /// most once every `fullScanInterval` locate calls. Zeroed by
@@ -811,6 +828,7 @@ private final class LegacyTabBarCapsuleApplier {
     /// first so a view we should never have touched (or no longer
     /// may touch) is left exactly as it was found.
     private func releaseTarget(restore: Bool) {
+        removeGlass()
         if restore, let capsule = capsuleView, capsule.transform.ty != 0 {
             capsule.transform = .identity
         }
@@ -846,6 +864,7 @@ private final class LegacyTabBarCapsuleApplier {
         guard let window else { return false }
         if let capsule = capsuleView {
             if revalidate(capsule, in: window, classicTabBar: classicTabBar) {
+                syncGlass()
                 return true
             }
             releaseTarget(restore: true)
@@ -885,6 +904,7 @@ private final class LegacyTabBarCapsuleApplier {
         diag.targetFrame = frame
         probeFrame = frame
         probeOffsetWitness = diag.lastOffsetY
+        installGlass(on: view, windowFrame: frame, in: window)
         apply(store.translation)
     }
 
@@ -1253,6 +1273,143 @@ private final class LegacyTabBarCapsuleApplier {
     /// and the classic bar. Every surviving view must pass the
     /// geometry window AND the identity check before it is even a
     /// candidate — geometry alone no longer nominates anything.
+
+    // MARK: Capsule glass (ios18.11, WCTabBarGlass recipe)
+
+    /// Step 1+2 of the recipe: hollow the adopted capsule out and
+    /// lay a layered glass plate in it. The plate is the existing
+    /// four-layer LegacyGlassBackdropUIView (animator-frozen ultra
+    /// thin blur, translucent fill, tint, pre-rendered rim/shadow
+    /// textures — the rim texture carries the edge highlight and
+    /// top sheen, the equivalent of WCTabBarGlass's embedded rim
+    /// artwork), clipped to the capsule's rounded shape. The
+    /// capsule's own background plates — subviews that cover the
+    /// glass area but hold no tab button — are hidden for as long
+    /// as the glass is installed and restored on release. When the
+    /// adopted target IS a UITabBar, its appearance background is
+    /// cleared the same way WCTabBarGlass clears the system
+    /// appearance, so the plate is the only blur in the bar.
+    private func installGlass(on capsule: UIView, windowFrame: CGRect, in window: UIWindow) {
+        removeGlass()
+        let local = capsule.convert(windowFrame, from: window)
+        guard local.width > 40, local.height > 30 else {
+            diag.glassSummary = "已装-跳过(几何)"
+            return
+        }
+        glassFrame = local
+        if let bar = capsule as? UITabBar {
+            savedBarAppearance = (bar.standardAppearance, bar.scrollEdgeAppearance)
+            let clear = (bar.standardAppearance.copy() as? UITabBarAppearance) ?? UITabBarAppearance()
+            clear.configureWithTransparentBackground()
+            bar.standardAppearance = clear
+            bar.scrollEdgeAppearance = clear
+            bar.backgroundColor = .clear
+        }
+        let backdrop = LegacyGlassBackdropUIView(frame: local)
+        backdrop.layer.cornerRadius = local.height / 2
+        backdrop.clipsToBounds = true
+        capsule.insertSubview(backdrop, at: 0)
+        glassBackdrop = backdrop
+        let pill = UIView()
+        pill.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 1.0, alpha: 0.16)
+                : UIColor(white: 0.0, alpha: 0.07)
+        }
+        pill.layer.cornerRadius = max(0, (local.height - 10) / 2)
+        pill.isUserInteractionEnabled = false
+        pill.isHidden = true
+        capsule.insertSubview(pill, aboveSubview: backdrop)
+        selectionPill = pill
+        for sub in capsule.subviews where sub !== backdrop && sub !== pill {
+            guard !Self.subtreeContainsTabButton(sub) else { continue }
+            let f = sub.frame
+            if f.width >= local.width * 0.9, f.height >= local.height * 0.85 {
+                hiddenPlates.append((sub, sub.isHidden))
+                sub.isHidden = true
+            }
+        }
+        diag.glassSummary = "已装"
+        syncGlass()
+    }
+
+    private func removeGlass() {
+        for (view, wasHidden) in hiddenPlates { view.isHidden = wasHidden }
+        hiddenPlates = []
+        if let bar = capsuleView as? UITabBar, let saved = savedBarAppearance {
+            bar.standardAppearance = saved.standard
+            bar.scrollEdgeAppearance = saved.scrollEdge
+        }
+        savedBarAppearance = nil
+        glassBackdrop?.removeFromSuperview()
+        glassBackdrop = nil
+        selectionPill?.removeFromSuperview()
+        selectionPill = nil
+        pillIndex = -1
+        glassFrame = .zero
+        diag.glassSummary = "未装"
+    }
+
+    /// Per-tick glass upkeep while a capsule is held: only the
+    /// selection pill moves. It tracks the selected tab button
+    /// (UIControl.isSelected on the button, with the owning bar's
+    /// selectedItem as fallback), laid out inside the glass frame;
+    /// index changes animate, drift corrections do not.
+    private func syncGlass() {
+        guard let capsule = capsuleView, let pill = selectionPill,
+              glassFrame != .zero else { return }
+        var buttons: [UIView] = []
+        Self.collectTabButtons(in: capsule, into: &buttons)
+        let sorted = buttons
+            .map { (view: $0, rect: $0.convert($0.bounds, to: capsule)) }
+            .sorted { $0.rect.minX < $1.rect.minX }
+        guard !sorted.isEmpty else { pill.isHidden = true; return }
+        var index = sorted.firstIndex { ($0.view as? UIControl)?.isSelected == true }
+        if index == nil, let bar = targetBar, let item = bar.selectedItem,
+           let idx = bar.items?.firstIndex(of: item), idx < sorted.count {
+            index = idx
+        }
+        guard let selected = index else { pill.isHidden = true; return }
+        let btn = sorted[selected].rect
+        let height = glassFrame.height - 10
+        var target = CGRect(
+            x: btn.minX - 3,
+            y: glassFrame.minY + 5,
+            width: btn.width + 6,
+            height: height
+        )
+        target.origin.x = max(glassFrame.minX + 3, min(target.origin.x, glassFrame.maxX - target.width - 3))
+        pill.layer.cornerRadius = height / 2
+        if pill.isHidden {
+            pill.frame = target
+            pill.isHidden = false
+            pillIndex = selected
+        } else if pillIndex != selected {
+            pillIndex = selected
+            UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0, options: [.beginFromCurrentState]) {
+                pill.frame = target
+            }
+        } else if abs(pill.frame.minX - target.minX) > 0.5 || abs(pill.frame.width - target.width) > 0.5 {
+            pill.frame = target
+        }
+        diag.glassSummary = "已装+选中\(selected)"
+    }
+
+    private static func subtreeContainsTabButton(_ view: UIView) -> Bool {
+        if shortClassName(of: view) == "UITabBarButton" { return true }
+        return view.subviews.contains { subtreeContainsTabButton($0) }
+    }
+
+    private static func collectTabButtons(in view: UIView, into result: inout [UIView]) {
+        for sub in view.subviews {
+            if shortClassName(of: sub) == "UITabBarButton" {
+                result.append(sub)
+            } else {
+                collectTabButtons(in: sub, into: &result)
+            }
+        }
+    }
+
     private func collectCandidates(
         from view: UIView,
         window: UIWindow,
@@ -2334,5 +2491,51 @@ public extension View {
 
     func tabBarMinimizeBehavior(_ behavior: LegacyTabBarMinimizeBehavior) -> some View {
         modifier(LegacyTabBarMinimizeModifier(behavior: behavior))
+    }
+}
+
+// MARK: - tabViewBottomAccessory shim (iOS 26 -> iOS 18, v2.2.0)
+
+/// Placement values for the bottom-accessory shim. iOS 18 has no
+/// inline-in-the-tab-bar placement, so the shim always reports
+/// `.expanded`: the accessory renders as its own bar floating
+/// above the tab bar, which is the layout
+/// `FeedDetailBottomAccessory`'s non-inline metrics describe.
+public enum LegacyTabViewBottomAccessoryPlacement: Equatable {
+    case inline
+    case expanded
+}
+
+private struct LegacyTabViewBottomAccessoryPlacementKey: EnvironmentKey {
+    static let defaultValue: LegacyTabViewBottomAccessoryPlacement = .expanded
+}
+
+extension EnvironmentValues {
+    public var tabViewBottomAccessoryPlacement: LegacyTabViewBottomAccessoryPlacement {
+        get { self[LegacyTabViewBottomAccessoryPlacementKey.self] }
+        set { self[LegacyTabViewBottomAccessoryPlacementKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// iOS 18 stand-in for `View.tabViewBottomAccessory`: the
+    /// accessory is overlaid at the bottom of the tab view, lifted
+    /// clear of the floating tab bar capsule (~82pt of bar plus a
+    /// gap), and backed by the legacy glass capsule so it reads as
+    /// the same floating glass bar the system draws on iOS 26.
+    func tabViewBottomAccessory<Accessory: View>(isEnabled: Bool, @ViewBuilder accessory: () -> Accessory) -> some View {
+        overlay(alignment: .bottom) {
+            if isEnabled {
+                accessory()
+                    .environment(\.tabViewBottomAccessoryPlacement, .expanded)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .legacyGlass(.regular, in: .capsule)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 92)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: isEnabled)
     }
 }
