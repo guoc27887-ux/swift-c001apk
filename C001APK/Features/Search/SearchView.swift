@@ -675,7 +675,7 @@ public struct ScopedSearchView: View {
         List {
             Section("内容类型（在\(context.kind.scopeLabel)内筛选）") {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    GlassEffectContainer(spacing: 8) {
+                    LegacyGlassContainer(spacing: 8) {
                         HStack(spacing: 8) {
                             ForEach(availableFilters) { filter in
                                 let selected = viewModel.feedFilter == filter
@@ -690,7 +690,7 @@ public struct ScopedSearchView: View {
                                         .padding(.horizontal, 16)
                                         .padding(.vertical, 8)
                                         .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                                        .glassEffect(.regular.interactive(), in: .capsule)
+                                        .legacyGlass(.regular.interactive(), in: .capsule)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -704,7 +704,7 @@ public struct ScopedSearchView: View {
 
             Section("排序方式") {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    GlassEffectContainer(spacing: 8) {
+                    LegacyGlassContainer(spacing: 8) {
                         HStack(spacing: 8) {
                             ForEach(SearchSortOrder.allCases) { sort in
                                 let selected = viewModel.sortOrder == sort
@@ -719,7 +719,7 @@ public struct ScopedSearchView: View {
                                         .padding(.horizontal, 16)
                                         .padding(.vertical, 8)
                                         .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                                        .glassEffect(.regular.interactive(), in: .capsule)
+                                        .legacyGlass(.regular.interactive(), in: .capsule)
                                 }
                                 .buttonStyle(.plain)
                             }

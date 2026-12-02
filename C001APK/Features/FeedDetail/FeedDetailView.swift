@@ -442,7 +442,7 @@ public struct FeedDetailView: View {
                                 .font(.caption.weight(.medium))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .glassEffect(.regular.interactive(), in: .capsule)
+                                .legacyGlass(.regular.interactive(), in: .capsule)
                                 .foregroundStyle(.primary)
                         }
                     }
