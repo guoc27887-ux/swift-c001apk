@@ -2500,25 +2500,11 @@ public struct CollectionDetailView: View {
                 .scrollClipDisabled()
     }
 
-    public var body: some View {
-        let localEntries = matchingLocalEntries
-        let localOnly = localEntries.isEmpty ? [] : localOnlyEntries
-        let localMap = localEntries.isEmpty ? [:] : localFeedByID
-        let hasLocalFolder = matchedLocalFolder != nil || !localEntries.isEmpty
-        let hasCloudFolder = !isLocalOnlyRoute && (collection != nil || !rows.isEmpty)
-        let coverURL = resolvedCollectionLogoURL
-        let fallbackIcon = CollectionCoverView.fallbackSymbol(hasLocal: hasLocalFolder, hasCloud: hasCloudFolder)
-        let fallbackColor = CollectionCoverView.fallbackTint(hasCloud: hasCloudFolder)
-
-        let hasHeader = !isLocalOnlyRoute || collection != nil || hasLocalFolder
-        let topInsetHeight = headerScroll.topSpacerHeight(hasHeader: hasHeader, hasStrip: true)
-
-        let colTabs = activeTabs
-        let activeColIdx = colTabs.firstIndex(where: { $0.id == selectedTabID }) ?? 0
-        ScrollViewReader { proxy in
-            ZStack(alignment: .top) {
-                tabPager(colTabs: colTabs, activeColIdx: activeColIdx, localOnly: localOnly, localMap: localMap, topInsetHeight: topInsetHeight)
-
+    // ios18.11 build fix (continued): header overlay and collapsed
+    // toolbar extracted verbatim from the body for the same
+    // type-check-budget reason as tabPager above.
+    @ViewBuilder
+    private func headerOverlay(proxy: ScrollViewProxy, hasHeader: Bool, coverURL: String, hasLocalFolder: Bool, hasCloudFolder: Bool, localEntries: [LocalFavoriteEntry]) -> some View {
                 PinnedEntityHeaderOverlay(
                     coordinator: headerScroll,
                     hasHeader: hasHeader
@@ -2618,35 +2604,15 @@ public struct CollectionDetailView: View {
                         }
                     )
                 }
-            }
-            .onChange(of: scrolledTabID) { _, next in
-                if let next, next != selectedTabID {
-                    selectedTabID = next
-                }
-            }
-            .onChange(of: selectedTabID) { _, next in
-                headerScroll.switchToTab(next)
-                if scrolledTabID != next {
-                    withAnimation(.snappy(duration: 0.24)) {
-                        scrolledTabID = next
-                    }
-                }
-                if let targetTab = activeTabs.first(where: { $0.id == next }),
-                   targetTab.id != allTabID,
-                   !loadedTabs.contains(targetTab.id),
-                   !loadingTabs.contains(targetTab.id) {
-                    Task { await loadTab(targetTab, force: false) }
-                }
-            }
-            .c001PageBackground()
-            .navigationTitle(effectiveTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+    }
+
+    @ToolbarContentBuilder
+    private func collectionToolbar(proxy: ScrollViewProxy, coverURL: String, hasLocalFolder: Bool, localEntries: [LocalFavoriteEntry], localOnlyCount: Int, fallbackIcon: String, fallbackColor: Color) -> some ToolbarContent {
                 if showCollapsedNavToolbar {
                     if let collection {
                         CollapsedNavEntityToolbar(
                             avatarURL: coverURL,
-                            primaryLine: "\(max(collection.itemNum, cloudFeedIDSet.count) + localOnly.count) 项内容",
+                            primaryLine: "\(max(collection.itemNum, cloudFeedIDSet.count) + localOnlyCount) 项内容",
                             secondaryLine: "\(Formatting.count(collection.followNum)) 关注",
                             isFollowed: collection.isFollowed,
                             showFollowButton: true,
@@ -2692,6 +2658,53 @@ public struct CollectionDetailView: View {
                         )
                     }
                 }
+    }
+
+    public var body: some View {
+        let localEntries = matchingLocalEntries
+        let localOnly = localEntries.isEmpty ? [] : localOnlyEntries
+        let localMap = localEntries.isEmpty ? [:] : localFeedByID
+        let hasLocalFolder = matchedLocalFolder != nil || !localEntries.isEmpty
+        let hasCloudFolder = !isLocalOnlyRoute && (collection != nil || !rows.isEmpty)
+        let coverURL = resolvedCollectionLogoURL
+        let fallbackIcon = CollectionCoverView.fallbackSymbol(hasLocal: hasLocalFolder, hasCloud: hasCloudFolder)
+        let fallbackColor = CollectionCoverView.fallbackTint(hasCloud: hasCloudFolder)
+
+        let hasHeader = !isLocalOnlyRoute || collection != nil || hasLocalFolder
+        let topInsetHeight = headerScroll.topSpacerHeight(hasHeader: hasHeader, hasStrip: true)
+
+        let colTabs = activeTabs
+        let activeColIdx = colTabs.firstIndex(where: { $0.id == selectedTabID }) ?? 0
+        ScrollViewReader { proxy in
+            ZStack(alignment: .top) {
+                tabPager(colTabs: colTabs, activeColIdx: activeColIdx, localOnly: localOnly, localMap: localMap, topInsetHeight: topInsetHeight)
+
+                headerOverlay(proxy: proxy, hasHeader: hasHeader, coverURL: coverURL, hasLocalFolder: hasLocalFolder, hasCloudFolder: hasCloudFolder, localEntries: localEntries)
+            }
+            .onChange(of: scrolledTabID) { _, next in
+                if let next, next != selectedTabID {
+                    selectedTabID = next
+                }
+            }
+            .onChange(of: selectedTabID) { _, next in
+                headerScroll.switchToTab(next)
+                if scrolledTabID != next {
+                    withAnimation(.snappy(duration: 0.24)) {
+                        scrolledTabID = next
+                    }
+                }
+                if let targetTab = activeTabs.first(where: { $0.id == next }),
+                   targetTab.id != allTabID,
+                   !loadedTabs.contains(targetTab.id),
+                   !loadingTabs.contains(targetTab.id) {
+                    Task { await loadTab(targetTab, force: false) }
+                }
+            }
+            .c001PageBackground()
+            .navigationTitle(effectiveTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                collectionToolbar(proxy: proxy, coverURL: coverURL, hasLocalFolder: hasLocalFolder, localEntries: localEntries, localOnlyCount: localOnly.count, fallbackIcon: fallbackIcon, fallbackColor: fallbackColor)
             }
             .onAppear {
                 if !isLocalOnlyRoute, collection == nil, let cached = appState.cachedCollectionDetail(id: collectionID) {
