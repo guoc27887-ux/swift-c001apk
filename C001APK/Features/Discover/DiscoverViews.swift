@@ -2471,23 +2471,12 @@ public struct CollectionDetailView: View {
         return ""
     }
 
-    public var body: some View {
-        let localEntries = matchingLocalEntries
-        let localOnly = localEntries.isEmpty ? [] : localOnlyEntries
-        let localMap = localEntries.isEmpty ? [:] : localFeedByID
-        let hasLocalFolder = matchedLocalFolder != nil || !localEntries.isEmpty
-        let hasCloudFolder = !isLocalOnlyRoute && (collection != nil || !rows.isEmpty)
-        let coverURL = resolvedCollectionLogoURL
-        let fallbackIcon = CollectionCoverView.fallbackSymbol(hasLocal: hasLocalFolder, hasCloud: hasCloudFolder)
-        let fallbackColor = CollectionCoverView.fallbackTint(hasCloud: hasCloudFolder)
-
-        let hasHeader = !isLocalOnlyRoute || collection != nil || hasLocalFolder
-        let topInsetHeight = headerScroll.topSpacerHeight(hasHeader: hasHeader, hasStrip: true)
-
-        let colTabs = activeTabs
-        let activeColIdx = colTabs.firstIndex(where: { $0.id == selectedTabID }) ?? 0
-        ScrollViewReader { proxy in
-            ZStack(alignment: .top) {
+    // ios18.11 build fix: this pager was inline in CollectionDetailView's
+    // body, whose expression exceeded the (older) compiler's type-check
+    // budget on the CI toolchain. Extracted verbatim into its own
+    // function so each unit type-checks separately; no behaviour change.
+    @ViewBuilder
+    private func tabPager(colTabs: [CollectionDynamicTab], activeColIdx: Int, localOnly: [LocalFavoriteEntry], localMap: [String: LocalFavoriteEntry], topInsetHeight: CGFloat) -> some View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
                         ForEach(Array(colTabs.enumerated()), id: \.element.id) { tabIdx, tab in
@@ -2630,6 +2619,26 @@ public struct CollectionDetailView: View {
                 .scrollTargetBehavior(.paging)
                 .scrollPosition(id: $scrolledTabID)
                 .scrollClipDisabled()
+    }
+
+    public var body: some View {
+        let localEntries = matchingLocalEntries
+        let localOnly = localEntries.isEmpty ? [] : localOnlyEntries
+        let localMap = localEntries.isEmpty ? [:] : localFeedByID
+        let hasLocalFolder = matchedLocalFolder != nil || !localEntries.isEmpty
+        let hasCloudFolder = !isLocalOnlyRoute && (collection != nil || !rows.isEmpty)
+        let coverURL = resolvedCollectionLogoURL
+        let fallbackIcon = CollectionCoverView.fallbackSymbol(hasLocal: hasLocalFolder, hasCloud: hasCloudFolder)
+        let fallbackColor = CollectionCoverView.fallbackTint(hasCloud: hasCloudFolder)
+
+        let hasHeader = !isLocalOnlyRoute || collection != nil || hasLocalFolder
+        let topInsetHeight = headerScroll.topSpacerHeight(hasHeader: hasHeader, hasStrip: true)
+
+        let colTabs = activeTabs
+        let activeColIdx = colTabs.firstIndex(where: { $0.id == selectedTabID }) ?? 0
+        ScrollViewReader { proxy in
+            ZStack(alignment: .top) {
+                tabPager(colTabs: colTabs, activeColIdx: activeColIdx, localOnly: localOnly, localMap: localMap, topInsetHeight: topInsetHeight)
 
                 PinnedEntityHeaderOverlay(
                     coordinator: headerScroll,
