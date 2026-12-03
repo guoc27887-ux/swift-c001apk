@@ -276,6 +276,22 @@ public final class LegacyGlassBackdropUIView: UIView {
         configureLayers()
     }
 
+    deinit {
+        // The blur animator is deliberately left paused mid-animation
+        // (fractionComplete scrubbed to blurIntensity). A
+        // UIViewPropertyAnimator that is deallocated while still active
+        // throws inside -[UIViewPropertyAnimator dealloc], which aborts
+        // the process — this fired on device (2026-12-03, crash log
+        // C001APK-2026-12-03-083855.ips) when a backdrop view was released
+        // during a timer callback ~1.6s after launch. Stop and finish the
+        // animator here, while the ivars are still alive, so teardown is
+        // safe no matter who releases the view.
+        if let animator = blurAnimator, animator.state != .inactive {
+            animator.stopAnimation(true)
+            animator.finishAnimation(at: .current)
+        }
+    }
+
     // This view is a pure background stack (blur + fill + painted rim):
     // it must NEVER become a touch target, in any placement. The tab bar
     // engine inserts it inside the UITabBar as the bar's glass
