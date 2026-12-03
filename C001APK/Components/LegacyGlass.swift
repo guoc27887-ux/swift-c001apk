@@ -630,7 +630,7 @@ final class LegacyTabBarDiagnostics {
             }
             return targetViewName
         }()
-        var text = "底栏诊断（ios18.13）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
+        var text = "底栏诊断（ios18.14）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
             + " · 底部栏 \(yn(bottomBarEligible)) · 轮询滚动视图 \(trackedScrollViewCount) 个"
             + " · tick \(tickCount) · 驱动帧 \(driveTickCount) · 重置 \(resetCount)"
             + " · 最近offsetY \(num(lastOffsetY)) · 最近dy \(num(lastDy)) · 当前位移 \(num(translation))"
@@ -2487,6 +2487,26 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     }
 }
 
+/// Opaque backing for the safeAreaBar shim. On iOS 26 the system
+/// gives safe-area bars a glass/scroll-edge treatment, so upstream
+/// leaves the bar content transparent and lets scrolled content
+/// pass underneath. On iOS 18 that reads as clutter blocking the
+/// feed (user report 2026-12-03: the home category strip "挡视野"),
+/// so the shim pins the bar down with the page background colour —
+/// same choice as C001PageBackgroundModifier — turning it into a
+/// solid fixed header.
+private struct LegacySafeAreaBarBackgroundModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.oledPureBlack) private var oledPureBlack
+
+    func body(content: Content) -> some View {
+        let bg: Color = (colorScheme == .dark && oledPureBlack)
+            ? .black
+            : Color(.systemGroupedBackground)
+        content.background(bg)
+    }
+}
+
 public extension View {
     func scrollEdgeEffectStyle(_ style: LegacyScrollEdgeEffectStyle?, for edges: Edge.Set) -> some View {
         modifier(LegacyScrollEdgeFadeModifier(style: style, edges: edges))
@@ -2502,7 +2522,11 @@ public extension View {
         spacing: CGFloat? = nil,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        safeAreaInset(edge: edge, alignment: alignment, spacing: spacing, content: content)
+        safeAreaInset(edge: edge, alignment: alignment, spacing: spacing) {
+            content()
+                .frame(maxWidth: .infinity)
+                .modifier(LegacySafeAreaBarBackgroundModifier())
+        }
     }
 
     func tabBarMinimizeBehavior(_ behavior: LegacyTabBarMinimizeBehavior) -> some View {
