@@ -367,27 +367,16 @@ public final class LegacyGlassBackdropUIView: UIView {
         rimImageView.image = LegacyGlassTextureCache.rim(dark: dark)
     }
 
-    /// Installs the blur effect through a paused animator scrubbed to
-    /// `blurIntensity`. Runs once, when the view first lands in a window
-    /// (the animator trick needs a live hierarchy to take effect).
+    /// Installs the blur effect. Runs once, when the view first lands in
+    /// a window. ios18.17: the previous paused-animator scrub trick
+    /// silently left the effect scrubbed to ~0 on device — the fill and
+    /// rim painted but no blur ever showed (user screenshots 2026-12-04:
+    /// capsules rendered solid white over photos). The effect is now set
+    /// directly at full strength; no animator is involved.
     private func configureBlurIfNeeded() {
         guard !blurConfigured else { return }
         blurConfigured = true
-
-        let effect = UIBlurEffect(style: .systemUltraThinMaterial)
-        let animator = UIViewPropertyAnimator(duration: 1.0, curve: .linear) { [blurView] in
-            blurView.effect = effect
-        }
-        animator.fractionComplete = Self.blurIntensity
-        blurAnimator = animator
-
-        // Safety net: if the paused-animator trick did not install an
-        // effect on this system, use the full-strength effect directly.
-        // Full ultra-thin blur is thicker than the dialled value, never
-        // thinner — the glass cannot regress to "no blur at all".
-        if blurView.effect == nil {
-            blurView.effect = effect
-        }
+        blurView.effect = UIBlurEffect(style: .systemUltraThinMaterial)
     }
 }
 
@@ -630,7 +619,7 @@ final class LegacyTabBarDiagnostics {
             }
             return targetViewName
         }()
-        var text = "底栏诊断（ios18.16）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
+        var text = "底栏诊断（ios18.17）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
             + " · 底部栏 \(yn(bottomBarEligible)) · 轮询滚动视图 \(trackedScrollViewCount) 个"
             + " · tick \(tickCount) · 驱动帧 \(driveTickCount) · 重置 \(resetCount)"
             + " · 最近offsetY \(num(lastOffsetY)) · 最近dy \(num(lastDy)) · 当前位移 \(num(translation))"
