@@ -619,7 +619,7 @@ final class LegacyTabBarDiagnostics {
             }
             return targetViewName
         }()
-        var text = "底栏诊断（ios18.17）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
+        var text = "底栏诊断（ios18.18）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
             + " · 底部栏 \(yn(bottomBarEligible)) · 轮询滚动视图 \(trackedScrollViewCount) 个"
             + " · tick \(tickCount) · 驱动帧 \(driveTickCount) · 重置 \(resetCount)"
             + " · 最近offsetY \(num(lastOffsetY)) · 最近dy \(num(lastDy)) · 当前位移 \(num(translation))"
@@ -1138,8 +1138,18 @@ private final class LegacyTabBarCapsuleApplier {
         }
         switch targetMethod {
         case "hitTest-栏":
-            guard probeReprobe(capsule, restingFrame: frame, in: window) else {
-                return false
+            // ios18.18: when the adopted target IS the tab bar
+            // controller's own bar, identity is the proof — that bar
+            // cannot be confused with content, it outlives every
+            // push/pop re-layout, and re-probing it mid-scroll only
+            // risks dropping the one target that cannot be lost.
+            // Intermediate wrappers between button and bar still
+            // face the re-probe: they can be SwiftUI chrome that a
+            // navigation rebuild replaces.
+            if capsule !== classicTabBar {
+                guard probeReprobe(capsule, restingFrame: frame, in: window) else {
+                    return false
+                }
             }
         case "hitTest":
             guard qualifies(frame, in: window),
@@ -1646,6 +1656,22 @@ private final class LegacyTabBarCapsuleApplier {
 // as its fallback (see the applier's ios18.9 note). The state
 // machine, the snap, and the follow-the-finger driving are
 // unchanged.
+//
+// ios18.18 changes (the user compared on the feed detail page,
+// scrolled into the comments: upstream's bar is gone, ours never
+// sank — while the root pages were never reported broken): the
+// drive chain and scroll discovery are page-independent and check
+// out for the detail page (its List's collection view is tracked
+// and polled exactly like the home pager's scroll views). The
+// page-dependent stage is the believed-top-change reset: a pushed
+// destination's hosting controller can be rebuilt under the same
+// page (content settling, staged comment loads) and every believed
+// rebuild reset the translation to shown, faster than scrolling
+// could rebuild it. The reset now requires evidence of a genuine
+// navigation — the stack depth changed, or the new top is at its
+// top (see the note in `tick`). Companion change in the applier:
+// a bar-route target that IS the controller's own tab bar is
+// revalidated by identity instead of hit-test re-probing.
 
 private struct LegacyTabBarMinimizeModifier: ViewModifier {
     let behavior: LegacyTabBarMinimizeBehavior
@@ -1798,6 +1824,11 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
     /// bar (see the note in `tick`).
     private weak var pendingTopViewController: UIViewController?
     private var topChangeStreak = 0
+    /// Navigation stack depth at the last believed top (ios18.18):
+    /// a genuine push/pop changes it, a SwiftUI hosting-controller
+    /// rebuild of the same page does not — the distinction the
+    /// believed-top-change branch in `tick` now resets on.
+    private var lastNavDepth = 0
     private var bottomBarEligible = false
     private var barHiddenBySwiftUI = false
 
@@ -1977,11 +2008,13 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         diag.bottomBarEligible = bottomBarEligible
 
         let selected = controller.selectedViewController
-        let top = topViewController(for: selected)
+        let navContext = navigationContext(for: selected)
+        let top = navContext.top
         if selected !== lastSelectedViewController {
             // Tab switch: the identity is reliable, reset at once.
             lastSelectedViewController = selected
             lastTopViewController = top
+            lastNavDepth = navContext.depth
             pendingTopViewController = nil
             topChangeStreak = 0
             resetBarState()
@@ -2008,9 +2041,33 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
                 lastTopViewController = top
                 pendingTopViewController = nil
                 topChangeStreak = 0
-                resetBarState()
                 rescanScrollViews(controller)
                 diag.trackedScrollViewCount = trackers.count
+                // ios18.18: a believed top change is not always a
+                // navigation. A pushed destination's hosting
+                // controller can be rebuilt under the same page —
+                // the feed detail page settling its content, staged
+                // comment loads — with the stack depth and the
+                // scroll position unchanged, and resetting on every
+                // rebuild zeroed the translation faster than
+                // scrolling could rebuild it: on the detail page
+                // the bar never sank (the root pages, whose hosting
+                // controllers are never rebuilt, were unaffected).
+                // Reset only when the stack depth really changed
+                // (a genuine push/pop) or when the new top is
+                // actually at its top; a rebuilt page that is
+                // already scrolled deep keeps the bar state its
+                // scroll position dictates.
+                let depthChanged = navContext.depth != lastNavDepth
+                lastNavDepth = navContext.depth
+                let anyScrolledDeep = trackers.values.contains { tracker in
+                    guard let scrollView = tracker.scrollView else { return false }
+                    return scrollView.contentOffset.y
+                        > -scrollView.adjustedContentInset.top + 24
+                }
+                if depthChanged || !anyScrolledDeep {
+                    resetBarState()
+                }
                 return
             }
         } else {
@@ -2051,12 +2108,16 @@ private final class LegacyTabBarMinimizeEngine: NSObject {
         )
     }
 
-    private func topViewController(for selected: UIViewController?) -> UIViewController? {
-        guard let selected else { return nil }
+    /// The selected tab's navigation context: the stack's top view
+    /// controller (the identity the reset logic watches) and the
+    /// stack's depth (the ios18.18 witness that separates a genuine
+    /// push/pop from a hosting-controller rebuild of the same page).
+    private func navigationContext(for selected: UIViewController?) -> (top: UIViewController?, depth: Int) {
+        guard let selected else { return (nil, 0) }
         if let navigation = findNavigationController(in: selected) {
-            return navigation.topViewController ?? navigation
+            return (navigation.topViewController ?? navigation, navigation.viewControllers.count)
         }
-        return selected
+        return (selected, 0)
     }
 
     // MARK: Scroll view discovery (observe all, drive from any)
