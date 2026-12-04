@@ -516,7 +516,7 @@ public struct FeedDetailView: View {
     private func floatingVerticalActionBar(for feed: FeedItem) -> some View {
         let isBookmarked = appState.historyAndFav.isFavoritedAnywhere(feed)
 
-        GlassEffectContainer(spacing: 10) {
+        LegacyGlassContainer(spacing: 10) {
             VStack(spacing: 10) {
                 VStack(spacing: 2) {
                     Button {
@@ -562,7 +562,7 @@ public struct FeedDetailView: View {
                 }
                 .padding(.vertical, 6)
                 .frame(width: 48)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                .legacyGlass(.regular.interactive(), in: .capsule)
 
                 Button {
                     if appState.accounts.isLoggedIn {
@@ -576,7 +576,7 @@ public struct FeedDetailView: View {
                         .foregroundStyle(Color.primary)
                         .frame(width: 48, height: 48)
                         .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .legacyGlass(.regular.interactive(), in: .circle)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("写评论")
