@@ -124,7 +124,7 @@ private enum LegacyGlassTextureCache {
             let wash = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
                 colors: [
-                    UIColor.white.withAlphaComponent(dark ? 0.10 : 0.18).cgColor,
+                    UIColor.white.withAlphaComponent(dark ? 0.16 : 0.30).cgColor,
                     UIColor.white.withAlphaComponent(0).cgColor
                 ] as CFArray,
                 locations: [0, 0.55]
@@ -203,7 +203,7 @@ private enum LegacyGlassTextureCache {
             }
             // Top edge (falls downward).
             cg.drawLinearGradient(
-                edgeGradient(alpha: dark ? 0.30 : 0.14),
+                edgeGradient(alpha: dark ? 0.30 : 0.18),
                 start: CGPoint(x: 0, y: 0),
                 end: CGPoint(x: 0, y: 10),
                 options: []
@@ -211,7 +211,7 @@ private enum LegacyGlassTextureCache {
             // Bottom edge (rises upward, slightly stronger — the glass
             // appears to sit on the content below it).
             cg.drawLinearGradient(
-                edgeGradient(alpha: dark ? 0.38 : 0.18),
+                edgeGradient(alpha: dark ? 0.38 : 0.26),
                 start: CGPoint(x: 0, y: size.height),
                 end: CGPoint(x: 0, y: size.height - 12),
                 options: []
@@ -245,7 +245,7 @@ private enum LegacyGlassTextureCache {
 public final class LegacyGlassBackdropUIView: UIView {
     /// Blur concentration the paused animator is scrubbed to. Deliberately
     /// thick: content behind the glass should read as shapes, not text.
-    public static let blurIntensity: CGFloat = 0.7
+    public static let blurIntensity: CGFloat = 1.0
 
     // Layer 1: animator-controlled real blur.
     private let blurView = UIVisualEffectView(effect: nil)
@@ -322,9 +322,9 @@ public final class LegacyGlassBackdropUIView: UIView {
         fillView.backgroundColor = UIColor { traits in
             switch traits.userInterfaceStyle {
             case .dark:
-                return UIColor(white: 0.07, alpha: 0.45)
+                return UIColor(white: 0.07, alpha: 0.28)
             default:
-                return UIColor(white: 1.0, alpha: 0.48)
+                return UIColor(white: 1.0, alpha: 0.20)
             }
         }
         fillView.frame = bounds
@@ -630,7 +630,7 @@ final class LegacyTabBarDiagnostics {
             }
             return targetViewName
         }()
-        var text = "底栏诊断（ios18.15）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
+        var text = "底栏诊断（ios18.16）：挂载 \(yn(engineAttached)) · 找到Tab控制器 \(yn(tabBarControllerFound))"
             + " · 底部栏 \(yn(bottomBarEligible)) · 轮询滚动视图 \(trackedScrollViewCount) 个"
             + " · tick \(tickCount) · 驱动帧 \(driveTickCount) · 重置 \(resetCount)"
             + " · 最近offsetY \(num(lastOffsetY)) · 最近dy \(num(lastDy)) · 当前位移 \(num(translation))"
