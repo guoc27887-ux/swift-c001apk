@@ -103,13 +103,7 @@
 
 由于 iOS 生态限制，Release 提供的 `.ipa` 为**未签名原包（Unsigned IPA）**，请根据你的设备环境选择以下任一方式安装：
 
-* **方式 A：TrollStore（巨魔商店，推荐 iOS 14.0 – 17.0 适用设备）**
-
-  1. 下载 `Swift-C001APK-unsigned.ipa` 至系统「文件」App。
-
-  2. 点击分享按钮 → 选择 **TrollStore** 打开即可完成永久安装，无需每 7 天续签。
-
-* **方式 B：AltStore / SideStore（自签安装，所有 iOS 版本通用）**
+* **方式 A：AltStore / SideStore（自签安装，iOS26.1+）**
 
   1. 在设备上配置好 [AltStore](https://altstore.io/) 或 [SideStore](https://sidestore.io/)。
 
@@ -122,6 +116,8 @@
   * **电脑端**：打开 Sideloadly，连接 iPhone/iPad，拖入 `.ipa` 并输入 Apple ID 签名安装。
 
   * **手机端证书签名**：将 `.ipa` 导入轻松签（ESign）或 Feather，配置你的个人开发证书 / 企业证书后签名安装（亦可在签名工具内直接修改应用名称、Bundle ID 或多开安装）。
+ 
+  * **导入[自定义源](https://gh-proxy.org/https://raw.githubusercontent.com/AsrielXuwu/swift-c001apk/main/apps.json)**
 
 ## 🛠️ 自定义编译与改名 / 改包名 / 换图标指南
 

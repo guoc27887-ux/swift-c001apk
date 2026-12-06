@@ -87,6 +87,120 @@ public struct FloatingTabStrip<Item: Identifiable & Hashable>: View where Item.I
     }
 }
 
+
+/// Native top-bar horizontal category strip designed for `ToolbarItem(placement: .topBarLeading)`.
+/// Relies on the system iOS 26 navigation bar glass platter for native morphing transitions across Push/Pop.
+public struct ToolbarCategoryStrip<Item: Identifiable & Hashable>: View where Item.ID: Hashable {
+    public let items: [Item]
+    public let selection: Item?
+    public let titleProvider: (Item) -> String
+    public var badgeProvider: ((Item) -> Int)?
+    public var badgeRevision: Int
+    public var maxWidth: CGFloat
+    public var onSelect: (Item) -> Void
+    public var onReselect: ((Item) -> Void)?
+
+    @Namespace private var pillNamespace
+    @State private var measuredContentWidth: CGFloat = 0
+
+    public init(
+        items: [Item],
+        selection: Item?,
+        titleProvider: @escaping (Item) -> String,
+        badgeProvider: ((Item) -> Int)? = nil,
+        badgeRevision: Int = 0,
+        maxWidth: CGFloat = 256,
+        onSelect: @escaping (Item) -> Void,
+        onReselect: ((Item) -> Void)? = nil
+    ) {
+        self.items = items
+        self.selection = selection
+        self.titleProvider = titleProvider
+        self.badgeProvider = badgeProvider
+        self.badgeRevision = badgeRevision
+        self.maxWidth = maxWidth
+        self.onSelect = onSelect
+        self.onReselect = onReselect
+    }
+
+    public var body: some View {
+        let _ = badgeRevision
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(items) { item in
+                        let isSelected = (selection?.id == item.id)
+                        let unreadCount = badgeProvider?(item) ?? 0
+                        Button {
+                            if isSelected {
+                                onReselect?(item)
+                            } else {
+                                withAnimation(.snappy(duration: 0.24)) {
+                                    onSelect(item)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(titleProvider(item))
+                                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? Color(uiColor: .label) : Color(uiColor: .secondaryLabel))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                if unreadCount > 0 {
+                                    Text(unreadCount > 99 ? "99+" : "\(unreadCount)")
+                                        .font(.caption2.weight(.bold))
+                                        .monospacedDigit()
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.red, in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(Color.primary.opacity(0.12))
+                                        .matchedGeometryEffect(id: "toolbar-cat-pill", in: pillNamespace)
+                                }
+                            }
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .id(item.id)
+                    }
+                }
+                .padding(.horizontal, 2)
+                .animation(.snappy(duration: 0.24), value: selection?.id)
+                .onGeometryChange(for: CGFloat.self) { geo in
+                    geo.size.width
+                } action: { _, newWidth in
+                    if abs(newWidth - measuredContentWidth) > 0.5 {
+                        measuredContentWidth = newWidth
+                    }
+                }
+            }
+            .frame(
+                width: measuredContentWidth > 0 ? min(max(measuredContentWidth, 64), maxWidth) : maxWidth,
+                height: 36
+            )
+            .clipShape(Capsule())
+            .onAppear {
+                if let id = selection?.id {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            }
+            .onChange(of: selection?.id) { _, newID in
+                guard let newID else { return }
+                withAnimation(.snappy(duration: 0.24)) {
+                    proxy.scrollTo(newID, anchor: .center)
+                }
+            }
+        }
+    }
+}
+
 /// Compact circular avatar + two-line metadata + capsule follow button for collapsed navigation toolbars.
 /// Uses positive internal padding so all elements remain strictly inside the iOS 26 UINavigationBar capsule platter.
 public struct CollapsedNavEntityToolbar: ToolbarContent {
@@ -540,6 +654,94 @@ public final class HorizontalPagerAligner {
             if self.pendingTabID == targetID {
                 self.pendingTabID = nil
             }
+        }
+    }
+}
+
+/// Explicitly binds the active vertical UIScrollView to its NavigationStack child UIViewController's
+/// `setContentScrollView(_:for: .bottom)` so iOS 26 `.tabBarMinimizeBehavior(.onScrollDown)`
+/// always tracks the currently active tab's vertical scroll view.
+public struct ActiveContentScrollViewBinder: UIViewControllerRepresentable {
+    public let isActive: Bool
+
+    public init(isActive: Bool) {
+        self.isActive = isActive
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    public func makeUIViewController(context: Context) -> BinderViewController {
+        let controller = BinderViewController()
+        controller.onLayoutOrAppear = { [weak coordinator = context.coordinator, weak controller] in
+            guard let controller else { return }
+            coordinator?.sync(from: controller, isActive: isActive)
+        }
+        return controller
+    }
+
+    public func updateUIViewController(_ uiViewController: BinderViewController, context: Context) {
+        uiViewController.onLayoutOrAppear = { [weak coordinator = context.coordinator, weak uiViewController] in
+            guard let uiViewController else { return }
+            coordinator?.sync(from: uiViewController, isActive: isActive)
+        }
+        context.coordinator.sync(from: uiViewController, isActive: isActive)
+    }
+
+    @MainActor
+    public final class Coordinator {
+        func sync(from vc: UIViewController, isActive: Bool) {
+            guard let scrollView = enclosingVerticalScrollView(for: vc.view) else { return }
+            scrollView.scrollsToTop = isActive
+
+            if isActive, let navChild = enclosingNavigationChild(for: vc) {
+                if navChild.contentScrollView(for: .bottom) !== scrollView {
+                    navChild.setContentScrollView(scrollView, for: .bottom)
+                }
+            }
+        }
+
+        private func enclosingVerticalScrollView(for view: UIView?) -> UIScrollView? {
+            var current = view?.superview
+            while let candidate = current {
+                if let sv = candidate as? UIScrollView {
+                    return sv
+                }
+                current = candidate.superview
+            }
+            return nil
+        }
+
+        private func enclosingNavigationChild(for vc: UIViewController) -> UIViewController? {
+            var current: UIViewController? = vc
+            while let candidate = current {
+                if candidate.parent is UINavigationController {
+                    return candidate
+                }
+                current = candidate.parent
+            }
+            return nil
+        }
+    }
+
+    public final class BinderViewController: UIViewController {
+        var onLayoutOrAppear: (@MainActor () -> Void)?
+
+        public override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.isUserInteractionEnabled = false
+        }
+
+        public override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            onLayoutOrAppear?()
+        }
+
+        public override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            onLayoutOrAppear?()
         }
     }
 }

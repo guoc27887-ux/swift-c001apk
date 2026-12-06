@@ -1541,16 +1541,23 @@ public struct UserRepliesListView: View {
         .scrollPosition(id: $scrolledTab)
         .scrollClipDisabled()
         .c001PageBackground()
-        .safeAreaBar(edge: .top, spacing: 0) {
-            FloatingTabStrip(
-                items: ReplyBoxTab.allCases,
-                selection: activeTab,
-                titleProvider: \.rawValue,
-                onSelect: { activeTab = $0 }
-            )
-        }
-        .navigationTitle("我的回复")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                ToolbarCategoryStrip(
+                    items: ReplyBoxTab.allCases,
+                    selection: activeTab,
+                    titleProvider: \.rawValue,
+                    maxWidth: 260,
+                    onSelect: { tab in
+                        withAnimation(.snappy(duration: 0.24)) {
+                            activeTab = tab
+                        }
+                    }
+                )
+            }
+        }
         .onChange(of: scrolledTab) { _, next in
             if let next, next != activeTab { activeTab = next }
         }
@@ -1635,7 +1642,7 @@ private struct LoggedInPagedActivityPage: View {
                             ProgressView().padding(.vertical, 16)
                         }
                     }
-                    .padding(.top, 2)
+                    .padding(.top, 10)
                     .padding(.bottom, 16)
                 }
                 .refreshable {

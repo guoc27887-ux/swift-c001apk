@@ -166,6 +166,13 @@ public struct TopicDetailView: View {
                             .scrollTargetBehavior(.paging)
                             .scrollPosition(id: $scrolledTabID)
                             .scrollClipDisabled()
+                            .onAppear {
+                                var tx = Transaction(animation: nil)
+                                tx.disablesAnimations = true
+                                withTransaction(tx) {
+                                    horizontalProxy.scrollTo(activeTabID, anchor: .leading)
+                                }
+                            }
                             .onScrollGeometryChange(for: HorizontalPagerGeometry.self) { geo in
                                 HorizontalPagerGeometry(
                                     containerWidth: geo.containerSize.width,
@@ -349,7 +356,8 @@ public struct TopicDetailView: View {
                 }
                 didResolveTopicMetadata = true
                 if let initialTab {
-                    await reloadFeeds(for: initialTab, force: !loadedTabs.contains(initialTab.id) && !loadingTabs.contains(initialTab.id))
+                    let shouldForce = !loadedTabs.contains(initialTab.id) && !loadingTabs.contains(initialTab.id)
+                    Task { await reloadFeeds(for: initialTab, force: shouldForce) }
                 }
             }
         }
@@ -485,6 +493,14 @@ public struct TopicDetailView: View {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 48)
+                            .task(id: "\(tabItem.id)-\(isCurrentTab)-\(didResolveTopicMetadata)-\(isLoadingTab)") {
+                                guard isCurrentTab,
+                                      didResolveTopicMetadata,
+                                      !loadedTabs.contains(tabItem.id),
+                                      !loadingTabs.contains(tabItem.id),
+                                      !failedTabs.contains(tabItem.id) else { return }
+                                Task { await reloadFeeds(for: tabItem, force: false) }
+                            }
                     } else if hasFailed && rows.isEmpty {
                         ContentUnavailableView {
                             Label("加载失败", systemImage: "exclamationmark.triangle")
@@ -512,6 +528,11 @@ public struct TopicDetailView: View {
                 }
                 .padding(.bottom, 16)
             }
+            .background {
+                ActiveContentScrollViewBinder(isActive: isCurrentTab)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            }
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .onScrollGeometryChange(for: CGFloat.self) { geo in
@@ -525,7 +546,7 @@ public struct TopicDetailView: View {
                   !loadedTabs.contains(tabItem.id),
                   !loadingTabs.contains(tabItem.id),
                   !failedTabs.contains(tabItem.id) else { return }
-            await reloadFeeds(for: tabItem, force: false)
+            Task { await reloadFeeds(for: tabItem, force: false) }
         }
         .refreshable {
             if var fetched = try? await API.topicDetail(tag: tag) {
@@ -885,6 +906,13 @@ public struct ProductDetailView: View {
                             .scrollTargetBehavior(.paging)
                             .scrollPosition(id: $scrolledTabID)
                             .scrollClipDisabled()
+                            .onAppear {
+                                var tx = Transaction(animation: nil)
+                                tx.disablesAnimations = true
+                                withTransaction(tx) {
+                                    horizontalProxy.scrollTo(activeTabID, anchor: .leading)
+                                }
+                            }
                             .onScrollGeometryChange(for: HorizontalPagerGeometry.self) { geo in
                                 HorizontalPagerGeometry(
                                     containerWidth: geo.containerSize.width,
@@ -1136,6 +1164,11 @@ public struct ProductDetailView: View {
                 }
                 .padding(.bottom, 16)
             }
+            .background {
+                ActiveContentScrollViewBinder(isActive: isCurrentTab)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            }
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .onScrollGeometryChange(for: CGFloat.self) { geo in
@@ -1149,7 +1182,7 @@ public struct ProductDetailView: View {
                   !loadedTabs.contains(chip.id),
                   !loadingTabs.contains(chip.id),
                   !failedTabs.contains(chip.id) else { return }
-            await reloadFeeds(for: chip.id, force: false)
+            Task { await reloadFeeds(for: chip.id, force: false) }
         }
         .refreshable {
             await reloadAll()
@@ -1680,8 +1713,9 @@ public struct AppDetailView: View {
     public var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                Color.clear.frame(height: 0).id("app-top")
-                LazyVStack(alignment: .leading, spacing: 10) {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 0).id("app-top")
+                    LazyVStack(alignment: .leading, spacing: 10) {
                     if let app {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 12) {
@@ -1792,7 +1826,9 @@ public struct AppDetailView: View {
                         }
                     }
                 }
-                .padding(.vertical, 10)
+                    .padding(.top, 8)
+                    .padding(.bottom, 12)
+                }
             }
             .onScrollGeometryChange(for: CGFloat.self) { geo in
                 geo.contentOffset.y + geo.contentInsets.top
@@ -2035,8 +2071,9 @@ public struct DyhDetailView: View {
     public var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                Color.clear.frame(height: 0).id("dyh-top")
-                LazyVStack(alignment: .leading, spacing: 10) {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 0).id("dyh-top")
+                    LazyVStack(alignment: .leading, spacing: 10) {
                     if let dyh {
                         HStack(spacing: 12) {
                             RemoteImageView(url: dyh.logo, maxPixelSize: 180)
@@ -2088,7 +2125,9 @@ public struct DyhDetailView: View {
                         }
                     }
                 }
-                .padding(.vertical, 10)
+                    .padding(.top, 8)
+                    .padding(.bottom, 12)
+                }
             }
             .onScrollGeometryChange(for: CGFloat.self) { geo in
                 geo.contentOffset.y + geo.contentInsets.top
@@ -2593,6 +2632,11 @@ public struct CollectionDetailView: View {
                                         }
                                     }
                                     .padding(.bottom, 16)
+                                }
+                                .background {
+                                    ActiveContentScrollViewBinder(isActive: tab.id == selectedTabID)
+                                        .frame(width: 0, height: 0)
+                                        .allowsHitTesting(false)
                                 }
                             }
                             .scrollEdgeEffectStyle(.soft, for: .top)
@@ -3497,10 +3541,69 @@ public struct PageFeedView: View {
     @State private var pagerAligner = HorizontalPagerAligner()
     @State private var hasInitialized = false
     @State private var didResolveInitialLayout = false
+    @State private var configVariants: [ProductConfigVariant] = []
+    @State private var configProductID: String = ""
+    @State private var showConfigCompareSheet = false
+
+    private struct CachedSubTabRecord: Codable {
+        let id: String
+        let title: String
+        let subtitle: String
+        let url: String
+        let style: String
+
+        init(_ section: HomeSection) {
+            self.id = section.id
+            self.title = section.title
+            self.subtitle = section.subtitle
+            self.url = section.url
+            self.style = section.style
+        }
+
+        var asHomeSection: HomeSection {
+            HomeSection(id: id, title: title, subtitle: subtitle, url: url, style: style)
+        }
+    }
+
+    private static let subTabsDefaultsKey = "c001apk.pageSubTabsCache.v1"
+
+    @MainActor
+    private static var cachedSubTabsByLink: [String: [HomeSection]] = {
+        guard let data = UserDefaults.standard.data(forKey: subTabsDefaultsKey),
+              let decoded = try? JSONDecoder().decode([String: [CachedSubTabRecord]].self, from: data) else {
+            return [:]
+        }
+        return decoded.mapValues { $0.map(\.asHomeSection) }
+    }()
+
+    @MainActor
+    private static func saveCachedSubTabs(_ tabs: [HomeSection], for link: String) {
+        let key = normalizedComparisonKey(link)
+        guard !key.isEmpty, !tabs.isEmpty else { return }
+        if cachedSubTabsByLink[key] == tabs { return }
+        cachedSubTabsByLink[key] = tabs
+        if cachedSubTabsByLink.count > 64 {
+            let overflow = cachedSubTabsByLink.count - 64
+            for k in cachedSubTabsByLink.keys.prefix(overflow) {
+                cachedSubTabsByLink.removeValue(forKey: k)
+            }
+        }
+        let payload = cachedSubTabsByLink.mapValues { $0.map(CachedSubTabRecord.init) }
+        if let data = try? JSONEncoder().encode(payload) {
+            UserDefaults.standard.set(data, forKey: subTabsDefaultsKey)
+        }
+    }
 
     public init(link: String, title: String) {
         self.link = link
         self.title = title
+        let cached = Self.cachedSubTabsByLink[Self.normalizedComparisonKey(link)] ?? []
+        self._subTabs = State(initialValue: cached)
+        self._didResolveInitialLayout = State(initialValue: !cached.isEmpty)
+        if let first = cached.first {
+            self._selectedTabID = State(initialValue: first.id)
+            self._scrolledTabID = State(initialValue: first.id)
+        }
     }
 
     private var activeTab: HomeSection {
@@ -3571,29 +3674,40 @@ public struct PageFeedView: View {
                             ) { scrolledTabID = $0 }
                         }
                     }
-                    .safeAreaBar(edge: .top, spacing: 0) {
-                        FloatingTabStrip(
-                            items: subTabs,
-                            selection: activeTab,
-                            titleProvider: \.title,
-                            onSelect: { item in
-                                pagerAligner.clear()
-                                selectedTabID = item.id
-                            },
-                            onReselect: { item in
-                                withAnimation(.snappy) {
-                                    proxy.scrollTo("page-top-\(item.id)", anchor: .top)
-                                }
-                            }
-                        )
-                    }
                 }
             }
             .scrollClipDisabled()
             .c001PageBackground()
-            .navigationTitle(title)
+            .navigationTitle(subTabs.isEmpty ? title : "")
             .navigationBarTitleDisplayMode(.inline)
+            .animation(.snappy(duration: 0.24), value: subTabs.isEmpty)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Group {
+                        if !subTabs.isEmpty {
+                            ToolbarCategoryStrip(
+                                items: subTabs,
+                                selection: activeTab,
+                                titleProvider: \.title,
+                                maxWidth: 236,
+                                onSelect: { item in
+                                    pagerAligner.clear()
+                                    withAnimation(.snappy(duration: 0.24)) {
+                                        selectedTabID = item.id
+                                    }
+                                },
+                                onReselect: { item in
+                                    withAnimation(.snappy) {
+                                        proxy.scrollTo("page-top-\(item.id)", anchor: .top)
+                                    }
+                                }
+                            )
+                            .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
+                        }
+                    }
+                    .animation(.spring(response: 0.34, dampingFraction: 0.86), value: subTabs.isEmpty)
+                }
+
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         appState.push(.scopedSearch(
@@ -3632,6 +3746,13 @@ public struct PageFeedView: View {
                 }
             }
             .animation(.snappy(duration: 0.24), value: !currentSortOptions.isEmpty)
+            .sheet(isPresented: $showConfigCompareSheet) {
+                ProductCompareSheet(
+                    productTitle: title.isEmpty ? "版本配置对比" : title,
+                    variants: configVariants,
+                    preloadedSectionsByID: [:]
+                )
+            }
             .onChange(of: scrolledTabID) { _, newValue in
                 guard !pagerAligner.shouldIgnoreScrolledChange(newValue) else { return }
                 if let newValue, newValue != selectedTabID {
@@ -3691,13 +3812,15 @@ public struct PageFeedView: View {
                     .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if rows.isEmpty && !configVariants.isEmpty {
+                configVariantsScrollView()
             } else if rows.isEmpty {
                 ContentUnavailableView("暂无内容", systemImage: "tray")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
-                        Color.clear.frame(height: 0).id("page-top-\(tabID)")
+                        Color.clear.frame(height: 10).id("page-top-\(tabID)")
                         LazyVStack(spacing: 10) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
                                 HomeRowRenderer(row: row)
@@ -3708,6 +3831,11 @@ public struct PageFeedView: View {
                             }
                         }
                         .padding(.bottom, 16)
+                    }
+                    .background {
+                        ActiveContentScrollViewBinder(isActive: isCurrentTab)
+                            .frame(width: 0, height: 0)
+                            .allowsHitTesting(false)
                     }
                 }
                 .refreshable {
@@ -3729,6 +3857,54 @@ public struct PageFeedView: View {
                   !failedTabs.contains(tabID) else { return }
             await loadSubTab(tabID: tabID, url: tabURL, force: false)
         }
+    }
+
+    @ViewBuilder
+    private func configVariantsScrollView() -> some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 10)
+                LazyVStack(spacing: 10) {
+                    ForEach(Array(configVariants.enumerated()), id: \.offset) { _, variant in
+                        Button {
+                            if configVariants.count >= 2 {
+                                showConfigCompareSheet = true
+                            } else if !configProductID.isEmpty {
+                                appState.push(.product(id: configProductID, initialTitle: title, transitionID: nil))
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(variant.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    let subtitleText = variant.description.isEmpty ? variant.keywords : variant.description
+                                    if !subtitleText.isEmpty {
+                                        Text(subtitleText)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                Spacer()
+                                if !variant.priceText.isEmpty {
+                                    Text(variant.priceText)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .c001CardStyle(cornerRadius: 20)
+                            .padding(.horizontal, 12)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.bottom, 16)
+            }
+        }
+        .scrollEdgeEffectStyle(.soft, for: .top)
     }
 
     private func applySortExtraction(_ rawRows: [HomeFeedRow], for tabID: String) -> [HomeFeedRow] {
@@ -3776,7 +3952,10 @@ public struct PageFeedView: View {
                     }
                     if let existingIdx {
                         let firstTab = resolvedTabs[existingIdx]
-                        subTabs = resolvedTabs
+                        Self.saveCachedSubTabs(resolvedTabs, for: link)
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                            subTabs = resolvedTabs
+                        }
                         if !initialSortResult.options.isEmpty {
                             sortOptionsByTab[firstTab.id] = initialSortResult.options
                             if selectedSortIDByTab[firstTab.id] == nil,
@@ -3809,7 +3988,10 @@ public struct PageFeedView: View {
                             style: ""
                         )
                         resolvedTabs.insert(originTab, at: 0)
-                        subTabs = resolvedTabs
+                        Self.saveCachedSubTabs(resolvedTabs, for: link)
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                            subTabs = resolvedTabs
+                        }
                         if !initialSortResult.options.isEmpty {
                             sortOptionsByTab[originTab.id] = initialSortResult.options
                             if selectedSortIDByTab[originTab.id] == nil,
@@ -3835,7 +4017,10 @@ public struct PageFeedView: View {
                         }
                     }
                 } else {
-                    subTabs = resolvedTabs
+                    Self.saveCachedSubTabs(resolvedTabs, for: link)
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                        subTabs = resolvedTabs
+                    }
                     let targetTab = preferredSavedID.flatMap { saved in
                         resolvedTabs.first(where: { $0.id == saved })
                     } ?? resolvedTabs.first(where: { $0.id == selectedTabID }) ?? resolvedTabs.first
@@ -3852,6 +4037,13 @@ public struct PageFeedView: View {
                 subTabs = []
                 selectedTabID = link
                 let cleaned = applySortExtraction(initial, for: link)
+                if cleaned.isEmpty, let pid = Self.extractConfigProductID(from: link) {
+                    configProductID = pid
+                    let cfg = await API.productConfig(productID: pid, tabURL: link)
+                    if !cfg.variants.isEmpty {
+                        configVariants = cfg.variants
+                    }
+                }
                 rowsByTab[link] = cleaned
                 pageByTab[link] = 1
                 hasMoreByTab[link] = !cleaned.isEmpty
@@ -3924,6 +4116,32 @@ public struct PageFeedView: View {
     }
 
     private func normalizedComparisonKey(_ raw: String) -> String {
+        Self.normalizedComparisonKey(raw)
+    }
+
+    private static func extractConfigProductID(from raw: String) -> String? {
+        let lower = raw.lowercased()
+        guard lower.contains("configlist") || lower.contains("product/config") else { return nil }
+        let normalized = raw.replacingOccurrences(of: "#/", with: "/")
+        let candidates = [normalized, normalized.removingPercentEncoding ?? normalized]
+        for candidate in candidates {
+            if let comp = URLComponents(string: candidate), let items = comp.queryItems {
+                if let pid = items.first(where: { ["id", "productId", "product_id"].contains($0.name) })?.value,
+                   !pid.isEmpty {
+                    return pid
+                }
+                if let nested = items.first(where: { $0.name == "url" })?.value,
+                   let nestedComp = URLComponents(string: nested),
+                   let pid = nestedComp.queryItems?.first(where: { ["id", "productId", "product_id"].contains($0.name) })?.value,
+                   !pid.isEmpty {
+                    return pid
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func normalizedComparisonKey(_ raw: String) -> String {
         API.pageTarget(from: raw).trimmingCharacters(in: CharacterSet(charactersIn: "/# "))
     }
 
@@ -4009,23 +4227,28 @@ public struct CoolPicView: View {
             .scrollPosition(id: $scrolledSort)
             .scrollClipDisabled()
             .c001PageBackground()
-            .safeAreaBar(edge: .top, spacing: 0) {
-                FloatingTabStrip(
-                    items: sortOptions,
-                    selection: selectedChoice,
-                    titleProvider: \.title,
-                    onSelect: { option in
-                        sortType = option.id
-                    },
-                    onReselect: { option in
-                        withAnimation(.snappy) {
-                            proxy.scrollTo("coolpic-top-\(option.id)", anchor: .top)
-                        }
-                    }
-                )
-            }
-            .navigationTitle("酷图")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    ToolbarCategoryStrip(
+                        items: sortOptions,
+                        selection: selectedChoice,
+                        titleProvider: \.title,
+                        maxWidth: 260,
+                        onSelect: { option in
+                            withAnimation(.snappy(duration: 0.24)) {
+                                sortType = option.id
+                            }
+                        },
+                        onReselect: { option in
+                            withAnimation(.snappy) {
+                                proxy.scrollTo("coolpic-top-\(option.id)", anchor: .top)
+                            }
+                        }
+                    )
+                }
+            }
             .onChange(of: scrolledSort) { _, newValue in
                 if let newValue, newValue != sortType {
                     sortType = newValue
@@ -4084,7 +4307,7 @@ public struct CoolPicView: View {
         } else {
             ScrollView {
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: 0).id("coolpic-top-\(sort)")
+                    Color.clear.frame(height: 10).id("coolpic-top-\(sort)")
                     LazyVStack(spacing: 10) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
                             HomeRowRenderer(row: row)
@@ -4154,40 +4377,6 @@ public struct CoolPicView: View {
             if !unique.isEmpty { pageBySort[sort] = next }
         }
     }
-}
-
-public struct InAppWebView: View {
-    public let url: URL
-    @Environment(AppState.self) private var appState
-
-    public init(url: URL) { self.url = url }
-
-    public var body: some View {
-        WebViewRepresentable(url: url, userAgent: appState.settings.protocolParameters.userAgent)
-            .navigationTitle(url.host ?? "网页")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    ShareLink(item: url)
-                }
-            }
-    }
-}
-
-private struct WebViewRepresentable: UIViewRepresentable {
-    let url: URL
-    let userAgent: String
-
-    func makeUIView(context: Context) -> WKWebView {
-        let web = WKWebView()
-        if !userAgent.isEmpty {
-            web.customUserAgent = userAgent
-        }
-        web.load(URLRequest(url: url))
-        return web
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
 // MARK: - Multi-SKU Product Compare Sheet
@@ -4437,551 +4626,6 @@ public struct ProductCompareSheet: View {
 
 // MARK: - Card-Style Partition & Discovery Hub (分区与发现广场)
 
-public struct PartitionItem: Identifiable, Hashable, Sendable {
-    public let id: String
-    public let title: String
-    public let subtitle: String
-    public let systemImage: String
-    public let tint: Color
-    public let action: PartitionAction
-
-    public enum PartitionAction: Hashable, Sendable {
-        case route(AppRoute)
-        case rawLink(String, String)
-    }
-}
-
-public struct PartitionGroup: Identifiable, Sendable {
-    public let id: String
-    public let title: String
-    public let icon: String
-    public let items: [PartitionItem]
-}
-
-public struct PartitionHubView: View {
-    @Environment(AppState.self) private var appState
-    @Environment(\.zoomNamespace) private var zoomNamespace
-    @State private var transitionSeed = UUID().uuidString
-    @State private var searchText = ""
-
-    private struct HubModeOption: Identifiable, Hashable {
-        let id: Int
-        let title: String
-    }
-
-    private let modeOptions: [HubModeOption] = [
-        HubModeOption(id: 0, title: "分区卡片"),
-        HubModeOption(id: 1, title: "发现频道")
-    ]
-
-    @State private var selectedMode: HubModeOption = HubModeOption(id: 0, title: "分区卡片")
-    @State private var discoverChannels: [HomeSection] = []
-    @State private var selectedChannelID: String = ""
-    @State private var scrolledChannelID: String?
-    @State private var rowsByChannel: [String: [HomeFeedRow]] = [:]
-    @State private var loadingChannels: Set<String> = []
-    @State private var loadingMoreChannels: Set<String> = []
-    @State private var loadedChannels: Set<String> = []
-    @State private var pageByChannel: [String: Int] = [:]
-    @State private var hasMoreByChannel: [String: Bool] = [:]
-    @State private var recentChannelOrder: [String] = []
-    @State private var myServerCards: [HomeFeedRow] = []
-
-    public init() {}
-
-    public static let featuredShortcuts: [PartitionItem] = [
-        PartitionItem(id: "feat-digital", title: "数码分类库", subtitle: "品牌与机型大全", systemImage: "cpu.fill", tint: .blue, action: .route(.productCategoryBrowser())),
-        PartitionItem(id: "feat-ershou", title: "好物推荐", subtitle: "精选好物与闲置优选", systemImage: "tag.fill", tint: .orange, action: .rawLink("#/page?url=V11_FIND_GOOD_GOODS_HOME&title=好物推荐", "好物推荐")),
-        PartitionItem(id: "feat-review", title: "评测专区", subtitle: "深度首发数码测评", systemImage: "checkmark.seal.fill", tint: .teal, action: .rawLink("#/board/数码测评", "评测专区")),
-        PartitionItem(id: "feat-goods", title: "好物", subtitle: "酷友真实投票排行", systemImage: "crown.fill", tint: .pink, action: .rawLink("#/page?url=V11_FIND_GOODS&title=好物", "好物")),
-        PartitionItem(id: "feat-coolpic", title: "酷图精选", subtitle: "高清壁纸与摄影", systemImage: "photo.on.rectangle.angled", tint: .purple, action: .route(.coolpic(tag: "全部"))),
-        PartitionItem(id: "feat-apps", title: "应用中心", subtitle: "精品应用与排行", systemImage: "square.stack.3d.up.fill", tint: .green, action: .rawLink("/v6/apk/index?apkType=1", "应用中心")),
-        PartitionItem(id: "feat-games", title: "游戏中心", subtitle: "热门手游与新游", systemImage: "gamecontroller.fill", tint: .indigo, action: .rawLink("/v6/apk/index?apkType=2", "游戏中心")),
-        PartitionItem(id: "feat-topics", title: "话题广场", subtitle: "全站兴趣圈子", systemImage: "number.circle.fill", tint: .cyan, action: .rawLink("#/page?url=V11_VERTICAL_TOPIC&title=话题广场", "话题广场"))
-    ]
-
-    public static let partitionGroups: [PartitionGroup] = [
-        PartitionGroup(
-            id: "grp-digital",
-            title: "数码与装备专区",
-            icon: "iphone.gen3",
-            items: [
-                PartitionItem(id: "dig-lib", title: "品牌机型分类库", subtitle: "按品牌查看全部手机/平板/电脑/外设", systemImage: "square.grid.3x2.fill", tint: .blue, action: .route(.productCategoryBrowser())),
-                PartitionItem(id: "dig-home", title: "数码综合广场", subtitle: "热门新机热议与机主真实到手价", systemImage: "cpu", tint: .cyan, action: .rawLink("#/page?url=V10_DIGITAL_HOME&title=数码", "数码广场")),
-                PartitionItem(id: "dig-review", title: "数码评测专栏", subtitle: "硬核开箱、长测体验与横评", systemImage: "checkmark.seal.fill", tint: .teal, action: .rawLink("#/board/数码测评", "数码评测专栏")),
-                PartitionItem(id: "dig-ershou", title: "好物推荐", subtitle: "官方严选与热门好物合集", systemImage: "tag.fill", tint: .orange, action: .rawLink("#/page?url=V11_FIND_GOOD_GOODS_HOME&title=好物推荐", "好物推荐"))
-            ]
-        ),
-        PartitionGroup(
-            id: "grp-community",
-            title: "内容与社区生态",
-            icon: "sparkles.rectangle.stack.fill",
-            items: [
-                PartitionItem(id: "com-headline", title: "头条快讯", subtitle: "每日科技数码精选资讯", systemImage: "newspaper.fill", tint: .red, action: .rawLink("/main/headline", "头条快讯")),
-                PartitionItem(id: "com-rank", title: "酷安热榜", subtitle: "实时全站高能讨论风向标", systemImage: "flame.fill", tint: .orange, action: .rawLink("#/page?url=V9_HOME_TAB_RANKING&title=热榜", "酷安热榜")),
-                PartitionItem(id: "com-dyh", title: "看看号专栏", subtitle: "深度图文专栏与媒体订阅", systemImage: "doc.richtext.fill", tint: .blue, action: .rawLink("/user/dyhSubscribe", "看看号")),
-                PartitionItem(id: "com-qa", title: "问答社区", subtitle: "购机求助与疑难解答互助", systemImage: "questionmark.bubble.fill", tint: .green, action: .rawLink("#/page?url=V9_HOME_TAB_WENDA&title=问答", "问答社区")),
-                PartitionItem(id: "com-coolpic", title: "酷图壁纸", subtitle: "桌面美学、锁屏壁纸与摄影作品", systemImage: "camera.aperture", tint: .purple, action: .route(.coolpic(tag: "全部"))),
-                PartitionItem(id: "com-topic", title: "话题分类广场", subtitle: "全部兴趣话题与讨论小组", systemImage: "number.square.fill", tint: .indigo, action: .rawLink("#/page?url=V11_VERTICAL_TOPIC&title=话题", "话题广场"))
-            ]
-        ),
-        PartitionGroup(
-            id: "grp-goods",
-            title: "福利、活动与好物",
-            icon: "gift.fill",
-            items: [
-                PartitionItem(id: "act-goods", title: "好物", subtitle: "TOP 排行榜与真实买点推荐", systemImage: "bag.fill", tint: .pink, action: .rawLink("#/page?url=V11_FIND_GOODS&title=好物", "好物")),
-                PartitionItem(id: "act-events", title: "酷友圈活动", subtitle: "众测体验、征文打卡与有奖话题", systemImage: "flag.2.crossed.fill", tint: .orange, action: .rawLink("/v6/event/list", "酷友圈活动")),
-                PartitionItem(id: "act-apps", title: "应用推荐", subtitle: "Android / iOS 优质软件合集", systemImage: "app.badge.checkmark.fill", tint: .green, action: .rawLink("/v6/apk/index?apkType=1", "应用中心")),
-                PartitionItem(id: "act-albums", title: "应用集", subtitle: "酷友精选应用合集与专题推荐", systemImage: "square.stack.3d.down.right.fill", tint: .mint, action: .rawLink("/v6/album/list", "应用集")),
-                PartitionItem(id: "act-games", title: "游戏发现", subtitle: "高分独立游戏与热门新游榜", systemImage: "gamecontroller.fill", tint: .indigo, action: .rawLink("/v6/apk/index?apkType=2", "游戏中心"))
-            ]
-        ),
-        PartitionGroup(
-            id: "grp-tools",
-            title: "个人中心与实用管理",
-            icon: "slider.horizontal.3",
-            items: [
-                PartitionItem(id: "tool-history", title: "浏览历史", subtitle: "本机与云端跨设备足迹", systemImage: "clock.arrow.circlepath", tint: .blue, action: .route(.history())),
-                PartitionItem(id: "tool-fav", title: "收藏夹管理", subtitle: "本地与云端双同步收藏夹", systemImage: "star.fill", tint: .yellow, action: .route(.favorites())),
-                PartitionItem(id: "tool-localfollow", title: "本机与悄悄关注", subtitle: "不公开的本机私密关注列表", systemImage: "eye.slash.fill", tint: .purple, action: .route(.localFollowList())),
-                PartitionItem(id: "tool-filter", title: "内容与关键词过滤", subtitle: "屏蔽引战词、推广帖与黑名单", systemImage: "line.3.horizontal.decrease.circle.fill", tint: .teal, action: .route(.contentFilterSettings()))
-            ]
-        )
-    ]
-
-    private var filteredGroups: [PartitionGroup] {
-        let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !keyword.isEmpty else { return Self.partitionGroups }
-        return Self.partitionGroups.compactMap { group in
-            let matched = group.items.filter {
-                $0.title.lowercased().contains(keyword) || $0.subtitle.lowercased().contains(keyword)
-            }
-            return matched.isEmpty ? nil : PartitionGroup(id: group.id, title: group.title, icon: group.icon, items: matched)
-        }
-    }
-
-    public var body: some View {
-        ScrollViewReader { proxy in
-            Group {
-                if selectedMode.id == 0 {
-                    partitionCardsBody
-                } else {
-                    discoverChannelsBody(proxy: proxy)
-                }
-            }
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-            .c001PageBackground()
-            .safeAreaBar(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    FloatingTabStrip(
-                        items: modeOptions,
-                        selection: selectedMode,
-                        titleProvider: \.title,
-                        onSelect: { opt in
-                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                            withAnimation(.snappy(duration: 0.22)) {
-                                selectedMode = opt
-                            }
-                        },
-                        onReselect: { opt in
-                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                            withAnimation(.snappy) {
-                                if opt.id == 0 {
-                                    proxy.scrollTo("part-cards-top", anchor: .top)
-                                } else {
-                                    proxy.scrollTo("disc-top-\(activeDiscoverChannel.id)", anchor: .top)
-                                }
-                            }
-                        }
-                    )
-
-                    if selectedMode.id == 1 && !discoverChannels.isEmpty {
-                        FloatingTabStrip(
-                            items: discoverChannels,
-                            selection: activeDiscoverChannel,
-                            titleProvider: \.title,
-                            onSelect: { ch in
-                                selectedChannelID = ch.id
-                            },
-                            onReselect: { ch in
-                                withAnimation(.snappy) {
-                                    proxy.scrollTo("disc-top-\(ch.id)", anchor: .top)
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-            .navigationTitle("分区与发现")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(
-                text: $searchText,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "搜索分区、板块、榜单或功能"
-            )
-            .searchPresentationToolbarBehavior(.avoidHidingContent)
-            .onChange(of: searchText) { _, newValue in
-                if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedMode.id != 0 {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        selectedMode = modeOptions[0]
-                    }
-                }
-            }
-            .task {
-                if discoverChannels.isEmpty {
-                    let loaded = (try? await API.discoverChannels()) ?? []
-                    if !loaded.isEmpty {
-                        discoverChannels = loaded
-                    } else {
-                        discoverChannels = [
-                            HomeSection(id: "d-ershou", title: "二手", subtitle: "", url: "#/page?url=V11_FIND_GOOD_GOODS_HOME&title=二手", style: ""),
-                            HomeSection(id: "d-goods", title: "好物", subtitle: "", url: "#/page?url=V11_FIND_GOODS&title=好物", style: ""),
-                            HomeSection(id: "d-review", title: "评测", subtitle: "", url: "#/board/数码测评", style: ""),
-                            HomeSection(id: "d-digital", title: "数码", subtitle: "", url: "#/page?url=V10_DIGITAL_HOME&title=数码", style: ""),
-                            HomeSection(id: "d-dyh", title: "看看号", subtitle: "", url: "/user/dyhSubscribe", style: "")
-                        ]
-                    }
-                    if selectedChannelID.isEmpty, let first = discoverChannels.first?.id {
-                        selectedChannelID = first
-                        scrolledChannelID = first
-                    }
-                }
-                if myServerCards.isEmpty {
-                    myServerCards = (try? await API.myProfileCards()) ?? []
-                }
-            }
-        }
-    }
-
-    private var partitionCardsBody: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                Color.clear.frame(height: 0).id("part-cards-top")
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "flame.fill")
-                                    .foregroundStyle(.orange)
-                                Text("常用与核心专区")
-                                    .font(.headline)
-                            }
-                            .padding(.horizontal, 4)
-
-                            let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
-                            LazyVGrid(columns: cols, spacing: 14) {
-                                ForEach(Self.featuredShortcuts) { item in
-                                    let sourceID = "part-feat-\(transitionSeed)-\(item.id)"
-                                    Button {
-                                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                                        trigger(item, sourceID: sourceID)
-                                    } label: {
-                                        VStack(spacing: 7) {
-                                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                                .fill(item.tint.opacity(0.15))
-                                                .frame(width: 50, height: 50)
-                                                .overlay {
-                                                    Image(systemName: item.systemImage)
-                                                        .font(.title3.weight(.semibold))
-                                                        .foregroundStyle(item.tint)
-                                                }
-                                            Text(item.title)
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                        }
-                                        .frame(maxWidth: .infinity)
-                                        .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                                        .applyZoomSource(id: sourceID, in: zoomNamespace, cornerRadius: 15)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                        .padding(14)
-                        .c001CardStyle(cornerRadius: 22)
-                        .padding(.horizontal, 12)
-                    }
-
-                    ForEach(filteredGroups) { group in
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 7) {
-                                Image(systemName: group.icon)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                Text(group.title)
-                                    .font(.headline)
-                            }
-                            .padding(.horizontal, 16)
-
-                            let twoCols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-                            LazyVGrid(columns: twoCols, spacing: 10) {
-                                ForEach(group.items) { item in
-                                    let sourceID = "part-card-\(transitionSeed)-\(item.id)"
-                                    Button {
-                                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                                        trigger(item, sourceID: sourceID)
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .fill(item.tint.opacity(0.15))
-                                                .frame(width: 40, height: 40)
-                                                .overlay {
-                                                    Image(systemName: item.systemImage)
-                                                        .font(.subheadline.weight(.semibold))
-                                                        .foregroundStyle(item.tint)
-                                                }
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(item.title)
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(1)
-                                                Text(item.subtitle)
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(2)
-                                                    .multilineTextAlignment(.leading)
-                                            }
-                                            Spacer(minLength: 0)
-                                        }
-                                        .padding(12)
-                                        .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
-                                        .c001CardStyle(cornerRadius: 18)
-                                        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                                        .applyZoomSource(id: sourceID, in: zoomNamespace, cornerRadius: 18)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                        }
-                    }
-
-                    if !myServerCards.isEmpty && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 7) {
-                                Image(systemName: "rectangle.stack.person.crop.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                Text("云端发现卡片")
-                                    .font(.headline)
-                            }
-                            .padding(.horizontal, 16)
-
-                            ForEach(myServerCards) { row in
-                                HomeRowRenderer(row: row)
-                            }
-                        }
-                    }
-                }
-                .padding(.vertical, 10)
-                .padding(.bottom, 16)
-            }
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                }
-            )
-        }
-        .scrollDismissesKeyboard(.immediately)
-        .scrollEdgeEffectStyle(.soft, for: .top)
-    }
-
-    private var activeDiscoverChannel: HomeSection {
-        discoverChannels.first { $0.id == selectedChannelID }
-            ?? discoverChannels.first
-            ?? HomeSection(id: "d-ershou", title: "二手", subtitle: "", url: "#/page?url=V11_FIND_GOOD_GOODS_HOME&title=二手", style: "")
-    }
-
-    private func discoverChannelsBody(proxy: ScrollViewProxy) -> some View {
-        let activeChIdx = discoverChannels.firstIndex(where: { $0.id == selectedChannelID }) ?? 0
-        return ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 0) {
-                ForEach(Array(discoverChannels.enumerated()), id: \.element.id) { idx, ch in
-                    Group {
-                        if abs(idx - activeChIdx) <= 1 {
-                            discoverChannelPage(for: ch)
-                        } else {
-                            Color.clear
-                        }
-                    }
-                    .containerRelativeFrame(.horizontal)
-                    .frame(maxHeight: .infinity)
-                    .id(ch.id)
-                }
-            }
-            .scrollTargetLayout()
-        }
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $scrolledChannelID)
-        .scrollClipDisabled()
-        .onChange(of: scrolledChannelID) { _, next in
-            if let next, next != selectedChannelID {
-                selectedChannelID = next
-            }
-        }
-        .onChange(of: selectedChannelID) { _, next in
-            if scrolledChannelID != next {
-                withAnimation(.snappy(duration: 0.24)) {
-                    scrolledChannelID = next
-                }
-            }
-        }
-        .task(id: selectedChannelID) {
-            if let ch = discoverChannels.first(where: { $0.id == selectedChannelID }) {
-                await loadChannel(ch, force: false)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func discoverChannelPage(for channel: HomeSection) -> some View {
-        let rows = rowsByChannel[channel.id] ?? []
-        let isLoading = loadingChannels.contains(channel.id)
-        let hasLoaded = loadedChannels.contains(channel.id)
-
-        if (!hasLoaded || isLoading) && rows.isEmpty {
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if rows.isEmpty {
-            ContentUnavailableView("暂无该频道内容", systemImage: "sparkles")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView {
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: 0).id("disc-top-\(channel.id)")
-                    LazyVStack(spacing: 10) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
-                            HomeRowRenderer(row: row)
-                                .onAppear {
-                                    ImagePipeline.shared.preheatRows(rows, from: idx)
-                                    if idx >= rows.count - 8 {
-                                        Task { await loadMoreChannel(channel) }
-                                    }
-                                }
-                        }
-
-                        if loadingMoreChannels.contains(channel.id) {
-                            ProgressView()
-                                .padding(.vertical, 16)
-                        }
-                    }
-                    .padding(.vertical, 8)
-                    .padding(.bottom, 16)
-                }
-            }
-            .refreshable {
-                await loadChannel(channel, force: true)
-            }
-            .scrollEdgeEffectStyle(.soft, for: .top)
-        }
-    }
-
-    private func sanitizeDiscoverRows(_ rawRows: [HomeFeedRow], channelID: String, page: Int) -> [HomeFeedRow] {
-        var result: [HomeFeedRow] = []
-        var seenIDs = Set<String>()
-        for (idx, row) in rawRows.enumerated() {
-            let normalizedRow: HomeFeedRow
-            switch row {
-            case let .sectionTitle(k, t, u, s):
-                if t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
-                normalizedRow = .sectionTitle(key: "\(channelID)-p\(page)-\(idx)-\(k)", title: t, url: u, subtitle: s)
-            case let .icons(k, links):
-                let valid = links.filter { !$0.title.isEmpty || !$0.image.isEmpty }
-                if valid.isEmpty { continue }
-                normalizedRow = .icons("\(channelID)-p\(page)-\(idx)-\(k)", valid)
-            case let .sections(k, secs):
-                let valid = secs.filter { !$0.title.isEmpty || !$0.style.isEmpty }
-                if valid.isEmpty { continue }
-                normalizedRow = .sections("\(channelID)-p\(page)-\(idx)-\(k)", valid)
-            case let .banners(k, bans):
-                let valid = bans.filter { !$0.image.isEmpty }
-                if valid.isEmpty { continue }
-                normalizedRow = .banners("\(channelID)-p\(page)-\(idx)-\(k)", valid)
-            case let .linkBar(k, secs):
-                if k.hasPrefix("sortbar-") || secs.isEmpty { continue }
-                normalizedRow = .linkBar("\(channelID)-p\(page)-\(idx)-\(k)", secs)
-            case let .linkList(k, secs):
-                if secs.isEmpty { continue }
-                normalizedRow = .linkList("\(channelID)-p\(page)-\(idx)-\(k)", secs)
-            case .columnTabs:
-                continue
-            default:
-                normalizedRow = row
-            }
-            if seenIDs.insert(normalizedRow.id).inserted {
-                result.append(normalizedRow)
-            }
-        }
-        return result
-    }
-
-    private func touchChannel(_ id: String) {
-        recentChannelOrder.removeAll { $0 == id }
-        recentChannelOrder.append(id)
-        while recentChannelOrder.count > 5 {
-            let evicted = recentChannelOrder.removeFirst()
-            guard evicted != id, evicted != selectedChannelID else { continue }
-            rowsByChannel.removeValue(forKey: evicted)
-            loadedChannels.remove(evicted)
-            pageByChannel.removeValue(forKey: evicted)
-            hasMoreByChannel.removeValue(forKey: evicted)
-        }
-    }
-
-    private func loadChannel(_ channel: HomeSection, force: Bool) async {
-        touchChannel(channel.id)
-        if !force && (loadedChannels.contains(channel.id) || loadingChannels.contains(channel.id)) { return }
-        loadingChannels.insert(channel.id)
-        defer { loadingChannels.remove(channel.id) }
-        pageByChannel[channel.id] = 1
-        do {
-            let fetched = try await API.linkFeed(link: channel.url, page: 1)
-            let cleaned = sanitizeDiscoverRows(fetched, channelID: channel.id, page: 1)
-            rowsByChannel[channel.id] = cleaned
-            loadedChannels.insert(channel.id)
-            hasMoreByChannel[channel.id] = !cleaned.isEmpty
-        } catch {
-            _ = await appState.handleAPIError(error)
-        }
-    }
-
-    private func loadMoreChannel(_ channel: HomeSection) async {
-        guard hasMoreByChannel[channel.id] != false,
-              !loadingChannels.contains(channel.id),
-              !loadingMoreChannels.contains(channel.id) else { return }
-        loadingMoreChannels.insert(channel.id)
-        defer { loadingMoreChannels.remove(channel.id) }
-        let next = (pageByChannel[channel.id] ?? 1) + 1
-        if let fetched = try? await API.linkFeed(link: channel.url, page: next) {
-            let cleaned = sanitizeDiscoverRows(fetched, channelID: channel.id, page: next)
-            let current = rowsByChannel[channel.id] ?? []
-            var seen = Set(current.map(\.id))
-            let unique = cleaned.filter { seen.insert($0.id).inserted }
-            rowsByChannel[channel.id] = current + unique
-            hasMoreByChannel[channel.id] = !unique.isEmpty
-            if !unique.isEmpty { pageByChannel[channel.id] = next }
-        }
-    }
-
-    private func trigger(_ item: PartitionItem, sourceID: String) {
-        switch item.action {
-        case let .route(route):
-            appState.push(route.withTransitionID(sourceID))
-        case let .rawLink(link, title):
-            let resolvedURL = discoverChannels.first(where: {
-                let ct = $0.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                return !ct.isEmpty && (ct == item.title || ct == title)
-            })?.url ?? link
-            appState.openRawLink(resolvedURL.isEmpty ? link : resolvedURL, title: title, transitionID: sourceID)
-        }
-    }
-}
-
-// MARK: - Unified Card-Style Digital Brand & Category Directory Browser (数码品牌分类库)
-
 public struct ProductCategoryBrowserView: View {
     @MainActor private static var cachedGroups: [ProductCategoryGroup] = []
 
@@ -5215,27 +4859,34 @@ public struct ProductCategoryBrowserView: View {
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .c001PageBackground()
-            .safeAreaBar(edge: .top, spacing: 0) {
+            .navigationTitle(!isSearching && !groups.isEmpty ? "" : "数码品牌分类库")
+            .navigationBarTitleDisplayMode(.inline)
+            .animation(.snappy(duration: 0.24), value: !isSearching && !groups.isEmpty)
+            .toolbar {
                 if !isSearching && !groups.isEmpty {
-                    FloatingTabStrip(
-                        items: groups,
-                        selection: activeGroup,
-                        titleProvider: \.title,
-                        onSelect: { grp in
-                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                            selectedGroupID = grp.id
-                        },
-                        onReselect: { grp in
-                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                            withAnimation(.snappy) {
-                                proxy.scrollTo("pcat-top-\(grp.id)", anchor: .top)
+                    ToolbarItem(placement: .topBarLeading) {
+                        ToolbarCategoryStrip(
+                            items: groups,
+                            selection: activeGroup,
+                            titleProvider: \.title,
+                            maxWidth: 260,
+                            onSelect: { grp in
+                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                withAnimation(.snappy(duration: 0.24)) {
+                                    selectedGroupID = grp.id
+                                }
+                            },
+                            onReselect: { grp in
+                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                withAnimation(.snappy) {
+                                    proxy.scrollTo("pcat-top-\(grp.id)", anchor: .top)
+                                }
                             }
-                        }
-                    )
+                        )
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    }
                 }
             }
-            .navigationTitle("数码品牌分类库")
-            .navigationBarTitleDisplayMode(.inline)
             .searchable(
                 text: $searchText,
                 placement: .navigationBarDrawer(displayMode: .always),

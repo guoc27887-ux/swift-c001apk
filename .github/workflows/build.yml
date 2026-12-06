@@ -207,8 +207,8 @@ jobs:
             - **🚀 GitHub 代理加速下载（ghproxy）**：[`Swift-C001APK-unsigned.ipa`](https://gh-proxy.org/https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Swift-C001APK-unsigned.ipa)
 
             ### 🔧 安装方式
-            - **TrollStore（巨魔商店）**：下载 `.ipa` 后直接分享至 TrollStore 永久安装。
             - **AltStore / SideStore / Sideloadly / 轻松签（ESign）**：导入 `.ipa` 并使用个人 Apple ID 或企业证书签名安装。
+            - **导入[自定义源](https://gh-proxy.org/https://raw.githubusercontent.com/AsrielXuwu/swift-c001apk/main/apps.json)**
           files: |
             dist/${{ env.IPA_NAME }}
             dist/${{ env.IPA_NAME }}.sha256

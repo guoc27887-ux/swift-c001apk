@@ -1103,7 +1103,7 @@ public final class AppState {
             return
         }
         switch route {
-        case .messages, .chat:
+        case .messages, .chat, .web:
             if hiddenTabBarTab != selectedTab || hiddenTabBarSeed == nil {
                 setTabBarHidden(seed: "__pending_route__", tab: selectedTab)
             }

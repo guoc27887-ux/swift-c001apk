@@ -33,12 +33,28 @@ public struct FollowView: View {
             .scrollPosition(id: $scrolledSegment)
             .scrollClipDisabled()
             .c001PageBackground()
-            .safeAreaBar(edge: .top, spacing: 0) {
-                floatingSegmentStrip
-            }
-            .navigationTitle("关注")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    ToolbarCategoryStrip(
+                        items: FollowSegment.allCases,
+                        selection: viewModel.segment,
+                        titleProvider: { $0.rawValue },
+                        maxWidth: 260,
+                        onSelect: { seg in
+                            withAnimation(.snappy(duration: 0.24)) {
+                                viewModel.segment = seg
+                            }
+                        },
+                        onReselect: { seg in
+                            withAnimation(.snappy) {
+                                proxy.scrollTo("follow-top-\(seg.rawValue)", anchor: .top)
+                            }
+                        }
+                    )
+                }
+
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         appState.push(.localFollowList())
@@ -74,16 +90,7 @@ public struct FollowView: View {
         }
     }
 
-    private var floatingSegmentStrip: some View {
-        FloatingTabStrip(
-            items: FollowSegment.allCases,
-            selection: viewModel.segment,
-            titleProvider: { $0.rawValue },
-            onSelect: { seg in
-                viewModel.segment = seg
-            }
-        )
-    }
+
 }
 
 public struct FollowSegmentPageView: View {
@@ -157,7 +164,7 @@ public struct FollowSegmentPageView: View {
         } else {
             ScrollView {
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: 0).id("follow-top-\(seg.rawValue)")
+                    Color.clear.frame(height: 8).id("follow-top-\(seg.rawValue)")
                     LazyVStack(spacing: 10) {
                         ForEach(Array(segRows.enumerated()), id: \.element.id) { index, row in
                             HomeRowRenderer(row: row)

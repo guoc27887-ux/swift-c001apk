@@ -94,7 +94,7 @@ public final class SwipeDeckViewModel {
         let expectedSession = appState.sessionVersion
         defer { isLoading = false }
 
-        let batch = await fetchMixedBatch(appState: appState, batchSize: 4)
+        let batch = await fetchMixedBatch(appState: appState, batchSize: 8)
         guard expectedSession == appState.sessionVersion else { return }
 
         if batch.isEmpty && cards.isEmpty {
@@ -107,26 +107,41 @@ public final class SwipeDeckViewModel {
 
     public func loadMoreIfNeeded(appState: AppState) async {
         prefetchAdjacentMedia(around: currentIndex)
-        guard !isLoading, !isLoadingMore, currentIndex >= max(0, cards.count - 5) else { return }
+        guard !isLoading, !isLoadingMore, currentIndex >= max(0, cards.count - 10) else { return }
         isLoadingMore = true
         let expectedSession = appState.sessionVersion
         defer { isLoadingMore = false }
 
-        let batch = await fetchMixedBatch(appState: appState, batchSize: 3)
+        let batch = await fetchMixedBatch(appState: appState, batchSize: 5)
         guard expectedSession == appState.sessionVersion else { return }
         appendFilteredCards(batch, appState: appState)
+        prefetchAdjacentMedia(around: currentIndex)
     }
 
     public func prefetchAdjacentMedia(around index: Int) {
-        let candidateIndices = [index + 1, index + 2]
-        let urls = candidateIndices.compactMap { idx -> String? in
-            guard cards.indices.contains(idx) else { return nil }
-            return cards[idx].feed.mediaItems.first?.sourceUrl
-        }.filter { !$0.isEmpty }
-        guard !urls.isEmpty else { return }
+        let start = max(0, index - 1)
+        let end = min(cards.count, index + 7)
+        guard start < end else { return }
+        var avatarURLs: [String] = []
+        var mediaURLs: [String] = []
+        for idx in start..<end {
+            let feed = cards[idx].feed
+            if !feed.avatar.isEmpty { avatarURLs.append(feed.avatar) }
+            for item in feed.mediaItems.prefix(2) {
+                let thumb = item.thumbnailUrl.isEmpty ? item.sourceUrl : item.thumbnailUrl
+                if !thumb.isEmpty { mediaURLs.append(thumb) }
+                if !item.sourceUrl.isEmpty && item.sourceUrl != thumb {
+                    mediaURLs.append(item.sourceUrl)
+                }
+            }
+        }
+        guard !avatarURLs.isEmpty || !mediaURLs.isEmpty else { return }
         Task(priority: .utility) {
-            for url in urls {
-                _ = await ImagePipeline.shared.loadImage(urlString: url, maxPixelSize: 960, preferHDR: false)
+            if !avatarURLs.isEmpty {
+                await ImagePipeline.shared.preheat(urls: avatarURLs, maxPixelSize: 240)
+            }
+            if !mediaURLs.isEmpty {
+                await ImagePipeline.shared.preheat(urls: mediaURLs, maxPixelSize: 960)
             }
         }
     }

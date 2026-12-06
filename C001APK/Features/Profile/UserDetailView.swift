@@ -403,6 +403,11 @@ public struct UserDetailView: View {
                 }
                 .padding(.bottom, 16)
             }
+            .background {
+                ActiveContentScrollViewBinder(isActive: item == tab)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            }
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .onScrollGeometryChange(for: CGFloat.self) { geo in

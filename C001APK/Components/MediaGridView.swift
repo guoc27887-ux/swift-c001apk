@@ -692,7 +692,6 @@ public struct PhotoStackCardView<MenuContent: View>: View {
             }
 
             // Stationary floating controls anchored cleanly to the active front card size.
-            if showFloatingControls {
             VStack {
                 let showStackLive = activeItem.isLivePhoto
                     || ImagePipeline.cachedLiveFlagSync(urlString: activeItem.sourceUrl)
@@ -760,7 +759,9 @@ public struct PhotoStackCardView<MenuContent: View>: View {
             .padding(.leading, leftInset)
             .padding(.trailing, rightInset)
             .padding(.bottom, bottomInset)
-            }
+            .opacity(showFloatingControls ? 1 : 0)
+            .allowsHitTesting(showFloatingControls)
+            .animation(.easeInOut(duration: 0.32), value: showFloatingControls)
         }
         .frame(maxWidth: .infinity)
         .frame(height: visibleLayers > 1 ? maxCardHeight + bottomInset + 2 : maxCardHeight)

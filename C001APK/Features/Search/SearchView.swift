@@ -35,20 +35,7 @@ public struct SearchView: View {
             resultsView
         }
         .c001PageBackground()
-        .safeAreaBar(edge: .top, spacing: 0) {
-            if isShowingResults {
-                FloatingTabStrip(
-                    items: SearchCategory.allCases,
-                    selection: viewModel.category,
-                    titleProvider: { $0.label },
-                    onSelect: { cat in
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        viewModel.category = cat
-                    }
-                )
-            }
-        }
-        .navigationTitle("搜索")
+        .navigationTitle(isShowingResults ? "" : "搜索")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(
             text: $state.searchQuery,
@@ -67,6 +54,24 @@ public struct SearchView: View {
             }
         }
         .toolbar {
+            if isShowingResults {
+                ToolbarItem(placement: .topBarLeading) {
+                    ToolbarCategoryStrip(
+                        items: SearchCategory.allCases,
+                        selection: viewModel.category,
+                        titleProvider: { $0.label },
+                        maxWidth: 256,
+                        onSelect: { cat in
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            withAnimation(.snappy(duration: 0.24)) {
+                                viewModel.category = cat
+                            }
+                        }
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
+            }
+
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Picker("搜索范围", selection: $viewModel.category) {
@@ -599,20 +604,7 @@ public struct ScopedSearchView: View {
             resultsView
         }
         .c001PageBackground()
-        .safeAreaBar(edge: .top, spacing: 0) {
-            if isShowingResults {
-                FloatingTabStrip(
-                    items: availableFilters,
-                    selection: viewModel.feedFilter,
-                    titleProvider: { $0.label },
-                    onSelect: { filter in
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        viewModel.feedFilter = filter
-                    }
-                )
-            }
-        }
-        .navigationTitle(context.title.isEmpty ? "搜索\(context.kind.scopeLabel)" : "\(context.kind.scopeLabel)：\(context.title)")
+        .navigationTitle(isShowingResults ? "" : (context.title.isEmpty ? "搜索\(context.kind.scopeLabel)" : "\(context.kind.scopeLabel)：\(context.title)"))
         .navigationBarTitleDisplayMode(.inline)
         .searchable(
             text: $viewModel.query,
@@ -627,6 +619,24 @@ public struct ScopedSearchView: View {
             }
         }
         .toolbar {
+            if isShowingResults {
+                ToolbarItem(placement: .topBarLeading) {
+                    ToolbarCategoryStrip(
+                        items: availableFilters,
+                        selection: viewModel.feedFilter,
+                        titleProvider: { $0.label },
+                        maxWidth: 240,
+                        onSelect: { filter in
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            withAnimation(.snappy(duration: 0.24)) {
+                                viewModel.feedFilter = filter
+                            }
+                        }
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
+            }
+
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Picker("内容类型", selection: $viewModel.feedFilter) {

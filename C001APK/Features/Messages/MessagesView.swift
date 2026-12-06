@@ -30,12 +30,26 @@ public struct MessagesView: View {
         .scrollPosition(id: $scrolledSegment)
         .scrollClipDisabled()
         .c001PageBackground()
-        .safeAreaBar(edge: .top, spacing: 0) {
-            floatingMessageSegmentStrip
-        }
-        .navigationTitle("消息")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                ToolbarCategoryStrip(
+                    items: MessagesSegment.allCases,
+                    selection: viewModel.segment,
+                    titleProvider: { $0.rawValue },
+                    badgeProvider: { seg in
+                        viewModel.unreadCount(for: seg, appState: appState)
+                    },
+                    badgeRevision: appState.readStateRevision,
+                    maxWidth: 230,
+                    onSelect: { seg in
+                        withAnimation(.snappy(duration: 0.24)) {
+                            viewModel.segment = seg
+                        }
+                    }
+                )
+            }
             if appState.accounts.isLoggedIn {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -91,20 +105,7 @@ public struct MessagesView: View {
         }
     }
 
-    private var floatingMessageSegmentStrip: some View {
-        FloatingTabStrip(
-            items: MessagesSegment.allCases,
-            selection: viewModel.segment,
-            titleProvider: { $0.rawValue },
-            badgeProvider: { seg in
-                viewModel.unreadCount(for: seg, appState: appState)
-            },
-            badgeRevision: appState.readStateRevision,
-            onSelect: { seg in
-                viewModel.segment = seg
-            }
-        )
-    }
+
 
     @ViewBuilder
     private func segmentContent(for seg: MessagesSegment) -> some View {
@@ -131,7 +132,7 @@ public struct MessagesView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
-                        Color.clear.frame(height: 0)
+                        Color.clear.frame(height: 10)
                         LazyVStack(spacing: 10) {
                             ForEach(Array(viewModel.threads.enumerated()), id: \.element.id) { index, thread in
                                 let tid = "msg-chat-\(transitionSeed)-\(thread.id)"
@@ -293,7 +294,7 @@ public struct MessagesView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
-                        Color.clear.frame(height: 0)
+                        Color.clear.frame(height: 10)
                         LazyVStack(spacing: 10) {
                             ForEach(Array(notifications.enumerated()), id: \.element.id) { index, item in
                                 let tid = "msg-\(seg.rawValue)-\(transitionSeed)-\(item.id)"
