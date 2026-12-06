@@ -492,7 +492,7 @@ public struct PartitionHubView: View {
                         .foregroundStyle(.primary)
                         .frame(width: 26, height: 26)
                         .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .legacyGlass(.regular.interactive(), in: .circle)
                 }
                 .buttonStyle(.plain)
                 .offset(x: displayMode == .s1x1 ? -2 : -4, y: displayMode == .s1x1 ? -2 : -4)
@@ -793,7 +793,7 @@ private struct ControlCenterResizeGrip: View {
         let shape = ControlCenterResizeArcShape()
         Color.clear
             .frame(width: 36, height: 36)
-            .glassEffect(.regular.interactive(), in: shape)
+            .legacyGlass(.regular.interactive(), in: shape)
     }
 }
 

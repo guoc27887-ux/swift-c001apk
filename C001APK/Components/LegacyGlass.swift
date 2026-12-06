@@ -2629,3 +2629,38 @@ extension View {
         .animation(.snappy(duration: 0.25), value: isEnabled)
     }
 }
+
+// MARK: - ToolbarSpacer shim (iOS 26 -> iOS 18, v2.3.0)
+
+/// iOS 18 stand-in for SwiftUI's iOS 26 `ToolbarSpacer`. `.fixed`
+/// inserts a small fixed gap between toolbar items; `.flexible`
+/// pushes neighbouring items apart. Implemented as a `ToolbarItem`
+/// holding a fixed-width clear view / a `Spacer`, so the toolbar
+/// layout reads the same on iOS 18. Declared in this module so it
+/// shadows SwiftUI's iOS 26 type, same idea as the other shims in
+/// this file; upstream call sites need no change.
+public struct ToolbarSpacer: ToolbarContent {
+    public enum Spacing {
+        case fixed
+        case flexible
+    }
+
+    private let spacing: Spacing
+    private let placement: ToolbarItemPlacement
+
+    public init(_ spacing: Spacing, placement: ToolbarItemPlacement) {
+        self.spacing = spacing
+        self.placement = placement
+    }
+
+    public var body: some ToolbarContent {
+        ToolbarItem(placement: placement) {
+            switch spacing {
+            case .fixed:
+                Color.clear.frame(width: 8, height: 1)
+            case .flexible:
+                Spacer()
+            }
+        }
+    }
+}
