@@ -799,10 +799,30 @@ public actor CoolapkClient {
         request.httpMethod = "GET"
         applySignedClientHeaders(to: &request, appToken: appToken, includeAccept: false)
 
-        let (data, _) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse,
+           let finalURL = http.url,
+           finalURL.path.contains("/feed/"),
+           let pathFeedID = finalURL.path.split(separator: "/").last.map(String.init),
+           !pathFeedID.isEmpty,
+           pathFeedID != cleanID {
+            throw APIError.message("该动态已被删除或不存在")
+        }
         let json = try JSON(data: data)
-        guard json.data.exists else {
-            throw APIError.decoding
+        if json.status.exists && json.status.int < 0 {
+            let text = json.message.string
+            throw APIError.message(text.isEmpty ? "该动态已被删除或不存在" : text)
+        }
+        guard json.data.exists, json.data.isObject else {
+            let text = json.message.string
+            throw APIError.message(text.isEmpty ? "该动态已被删除或不存在" : text)
+        }
+        let returnedID = json.data.id.identifier.isEmpty ? json.data.entityId.identifier : json.data.id.identifier
+        if !returnedID.isEmpty && returnedID != "0" && returnedID != cleanID {
+            throw APIError.message("该动态已被删除或不存在")
+        }
+        if FeedItem.indicatesDeletedOrUnavailable(json: json.data) {
+            throw APIError.message("该动态已被删除或不存在")
         }
         return json
     }
@@ -1190,70 +1210,125 @@ public actor CoolapkClient {
         resolution: String,
         toUID: String
     ) async throws -> String {
+        try await uploadImageToOSS(
+            data: data,
+            filename: filename,
+            mimeType: mimeType,
+            resolution: resolution,
+            bucket: "message",
+            dir: "message",
+            toUID: toUID,
+            returnFullURL: false
+        )
+    }
+
+    public func uploadImageToOSS(
+        data: Data,
+        filename: String,
+        mimeType: String,
+        resolution: String,
+        bucket: String,
+        dir: String,
+        toUID: String = "",
+        returnFullURL: Bool = true
+    ) async throws -> String {
         let md5Hex = CoolapkToken.md5(data)
-        let uploadListPayload: [[String: String]] = [[
+        var fileEntry: [String: Any] = [
             "name": filename,
             "resolution": resolution,
             "md5": md5Hex
-        ]]
+        ]
+        if dir == "feed" {
+            fileEntry["hdr"] = 0
+        }
+        let uploadListPayload: [[String: Any]] = [fileEntry]
         let uploadListJSONData = try JSONSerialization.data(withJSONObject: uploadListPayload)
         let uploadListString = String(data: uploadListJSONData, encoding: .utf8) ?? "[]"
 
-        let prepared = try await postMultipart("/v6/upload/ossUploadPrepare", fields: [
-            "uploadBucket": "message",
-            "uploadDir": "message",
+        var prepareFields: [String: String] = [
+            "uploadBucket": bucket,
+            "uploadDir": dir,
             "is_anonymous": "0",
             "uploadFileList": uploadListString,
             "toUid": toUID
-        ])
+        ]
+        if dir == "feed" {
+            prepareFields["feed_type"] = "feed"
+        }
+
+        let prepared = try await postMultipart("/v6/upload/ossUploadPrepare", fields: prepareFields)
 
         let info = prepared.data.uploadPrepareInfo
-        let object = prepared.data.fileInfo[0].uploadFileName.string
+        let firstFile = prepared.data.fileInfo[0]
+        let object = firstFile.uploadFileName.string
+        let existingURL = firstFile.url.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let accessKeyID = info.accessKeyId.string
         let accessKeySecret = info.accessKeySecret.string
         let securityToken = info.securityToken.string
         let endpoint = info.endPoint.string
-        let bucket = info.bucket.string
+        let ossBucket = info.bucket.string
 
-        guard object.hasPrefix("message/"),
+        let rawPrefix = info.uploadImagePrefix.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        var imagePrefix = rawPrefix.isEmpty ? "http://image.coolapk.com" : rawPrefix
+        while imagePrefix.hasSuffix("/") {
+            imagePrefix.removeLast()
+        }
+
+        if returnFullURL, !existingURL.isEmpty {
+            if existingURL.hasPrefix("http://") || existingURL.hasPrefix("https://") {
+                return existingURL
+            }
+            let cleanExisting = existingURL.hasPrefix("/") ? String(existingURL.dropFirst()) : existingURL
+            return "\(imagePrefix)/\(cleanExisting)"
+        }
+
+        let cleanObject = object.hasPrefix("/") ? String(object.dropFirst()) : object
+        let hasValidObjectPrefix = bucket == "message" ? cleanObject.hasPrefix("message/") : !cleanObject.isEmpty
+        guard hasValidObjectPrefix,
               !accessKeyID.isEmpty, !accessKeySecret.isEmpty, !securityToken.isEmpty,
-              !endpoint.isEmpty, !bucket.isEmpty else {
+              !endpoint.isEmpty, !ossBucket.isEmpty else {
             throw APIError.message("图片上传配置不完整，请重试")
         }
 
-        let cleanEndpoint = endpoint.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
-        guard let uploadURL = URL(string: "https://\(bucket).\(cleanEndpoint)/\(object)") else {
-            throw APIError.message("无效的 OSS 上传地址")
+        if existingURL.isEmpty {
+            let cleanEndpoint = endpoint.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+            guard let uploadURL = URL(string: "https://\(ossBucket).\(cleanEndpoint)/\(cleanObject)") else {
+                throw APIError.message("无效的 OSS 上传地址")
+            }
+
+            let contentMD5 = Data(Insecure.MD5.hash(data: data)).base64EncodedString()
+            let dateString = rfc1123Date(Date())
+            let callbackVar = "eyJ4OnZhcjEiOiJmYWxzZSJ9"
+            let callback = "eyJjYWxsYmFja0JvZHlUeXBlIjoiYXBwbGljYXRpb25cL2pzb24iLCJjYWxsYmFja0hvc3QiOiJhcGkuY29vbGFway5jb20iLCJjYWxsYmFja1VybCI6Imh0dHBzOlwvXC9hcGkuY29vbGFway5jb21cL3Y2XC9jYWxsYmFja1wvbW9iaWxlT3NzVXBsb2FkU3VjY2Vzc0NhbGxiYWNrP2NoZWNrQXJ0aWNsZUNvdmVyUmVzb2x1dGlvbj0wJnZlcnNpb25Db2RlPTIxMDIwMzEiLCJjYWxsYmFja0JvZHkiOiJ7XCJidWNrZXRcIjoke2J1Y2tldH0sXCJvYmplY3RcIjoke29iamVjdH0sXCJoYXNQcm9jZXNzXCI6JHt4OnZhcjF9fSJ9"
+
+            let canonicalHeaders = "x-oss-callback:\(callback)\nx-oss-callback-var:\(callbackVar)\nx-oss-security-token:\(securityToken)"
+            let stringToSign = "PUT\n\(contentMD5)\n\(mimeType)\n\(dateString)\n\(canonicalHeaders)\n/\(ossBucket)/\(cleanObject)"
+            let hmac = HMAC<Insecure.SHA1>.authenticationCode(for: Data(stringToSign.utf8), using: SymmetricKey(data: Data(accessKeySecret.utf8)))
+            let signature = Data(hmac).base64EncodedString()
+
+            var request = URLRequest(url: uploadURL)
+            request.httpMethod = "PUT"
+            request.httpBody = data
+            request.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+            request.setValue(String(data.count), forHTTPHeaderField: "Content-Length")
+            request.setValue(contentMD5, forHTTPHeaderField: "Content-MD5")
+            request.setValue(dateString, forHTTPHeaderField: "Date")
+            request.setValue("\(ossBucket).\(cleanEndpoint)", forHTTPHeaderField: "Host")
+            request.setValue(securityToken, forHTTPHeaderField: "x-oss-security-token")
+            request.setValue(callbackVar, forHTTPHeaderField: "x-oss-callback-var")
+            request.setValue(callback, forHTTPHeaderField: "x-oss-callback")
+            request.setValue("OSS \(accessKeyID):\(signature)", forHTTPHeaderField: "Authorization")
+
+            let (_, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                throw APIError.network("OSS 图片上传失败")
+            }
         }
 
-        let contentMD5 = Data(Insecure.MD5.hash(data: data)).base64EncodedString()
-        let dateString = rfc1123Date(Date())
-        let callbackVar = "eyJ4OnZhcjEiOiJmYWxzZSJ9"
-        let callback = "eyJjYWxsYmFja0JvZHlUeXBlIjoiYXBwbGljYXRpb25cL2pzb24iLCJjYWxsYmFja0hvc3QiOiJhcGkuY29vbGFway5jb20iLCJjYWxsYmFja1VybCI6Imh0dHBzOlwvXC9hcGkuY29vbGFway5jb21cL3Y2XC9jYWxsYmFja1wvbW9iaWxlT3NzVXBsb2FkU3VjY2Vzc0NhbGxiYWNrP2NoZWNrQXJ0aWNsZUNvdmVyUmVzb2x1dGlvbj0wJnZlcnNpb25Db2RlPTIxMDIwMzEiLCJjYWxsYmFja0JvZHkiOiJ7XCJidWNrZXRcIjoke2J1Y2tldH0sXCJvYmplY3RcIjoke29iamVjdH0sXCJoYXNQcm9jZXNzXCI6JHt4OnZhcjF9fSJ9"
-
-        let canonicalHeaders = "x-oss-callback:\(callback)\nx-oss-callback-var:\(callbackVar)\nx-oss-security-token:\(securityToken)"
-        let stringToSign = "PUT\n\(contentMD5)\n\(mimeType)\n\(dateString)\n\(canonicalHeaders)\n/\(bucket)/\(object)"
-        let hmac = HMAC<Insecure.SHA1>.authenticationCode(for: Data(stringToSign.utf8), using: SymmetricKey(data: Data(accessKeySecret.utf8)))
-        let signature = Data(hmac).base64EncodedString()
-
-        var request = URLRequest(url: uploadURL)
-        request.httpMethod = "PUT"
-        request.httpBody = data
-        request.setValue(mimeType, forHTTPHeaderField: "Content-Type")
-        request.setValue(String(data.count), forHTTPHeaderField: "Content-Length")
-        request.setValue(contentMD5, forHTTPHeaderField: "Content-MD5")
-        request.setValue(dateString, forHTTPHeaderField: "Date")
-        request.setValue("\(bucket).\(cleanEndpoint)", forHTTPHeaderField: "Host")
-        request.setValue(securityToken, forHTTPHeaderField: "x-oss-security-token")
-        request.setValue(callbackVar, forHTTPHeaderField: "x-oss-callback-var")
-        request.setValue(callback, forHTTPHeaderField: "x-oss-callback")
-        request.setValue("OSS \(accessKeyID):\(signature)", forHTTPHeaderField: "Authorization")
-
-        let (_, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw APIError.network("OSS 图片上传失败")
+        if returnFullURL {
+            return "\(imagePrefix)/\(cleanObject)"
         }
-        return "/\(object)"
+        return "/\(cleanObject)"
     }
 
     // MARK: - Account Login Service (account.coolapk.com)

@@ -105,6 +105,26 @@ public struct SwipeDeckView: View {
                                           Date().timeIntervalSince(lastDragEndedAt) > 0.20 else { return }
                                     openFeedDetail(card.feed, transitionID: "swipe-card-\(card.id)", scrollToComments: true)
                                 },
+                                onOpenAuthor: {
+                                    guard !isHorizontalDragging,
+                                          Date().timeIntervalSince(lastDragEndedAt) > 0.20,
+                                          !card.feed.uid.isEmpty else { return }
+                                    appState.push(.user(
+                                        uid: card.feed.uid,
+                                        initialUsername: card.feed.username,
+                                        initialAvatar: card.feed.avatar,
+                                        transitionID: "swipe-avatar-\(card.feed.id)-\(card.id)"
+                                    ))
+                                },
+                                onOpenTopic: { firstTag in
+                                    guard !isHorizontalDragging,
+                                          Date().timeIntervalSince(lastDragEndedAt) > 0.20 else { return }
+                                    if !firstTag.url.isEmpty {
+                                        appState.openRawLink(firstTag.url)
+                                    } else {
+                                        appState.push(.topic(tag: firstTag.title))
+                                    }
+                                },
                                 onToggleLike: {
                                     Task { await viewModel.toggleLike(for: card.id, appState: appState) }
                                 },
@@ -287,7 +307,10 @@ public struct SwipeDeckView: View {
 
     private func openFeedDetail(_ feed: FeedItem, transitionID: String, scrollToComments: Bool = false) {
         let targetID = feed.effectiveFeedID
-        guard !targetID.isEmpty else { return }
+        guard !feed.isDeleted, !targetID.isEmpty else {
+            appState.showToast("该动态已被删除或不存在")
+            return
+        }
         appState.push(.feed(
             id: targetID,
             initial: targetID == feed.id ? feed : nil,
@@ -342,6 +365,8 @@ private struct SwipeFeedCardItemView: View {
     let mediaHeight: CGFloat
     let onOpenFeed: () -> Void
     let onOpenComments: () -> Void
+    let onOpenAuthor: () -> Void
+    let onOpenTopic: (FeedRelationEntity) -> Void
     let onToggleLike: () -> Void
     let onShareFile: (URL) -> Void
 
@@ -401,49 +426,36 @@ private struct SwipeFeedCardItemView: View {
 
             // Bottom area: Concise feed metadata + drag-friendly area
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Button {
-                        if !feed.uid.isEmpty {
-                            appState.push(.user(
-                                uid: feed.uid,
-                                initialUsername: feed.username,
-                                initialAvatar: feed.avatar,
-                                transitionID: "swipe-avatar-\(feed.id)-\(transitionSeed)"
-                            ))
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            AvatarView(url: feed.avatar, size: 30)
-                                .applyZoomSource(
-                                    id: "swipe-avatar-\(feed.id)-\(transitionSeed)",
-                                    in: zoomNamespace,
-                                    cornerRadius: 15
-                                )
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(feed.username.isEmpty ? "匿名酷友" : feed.username)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Text([Formatting.relativeTime(feed.dateline, fallback: feed.datelineText), feed.deviceTitle]
-                                    .filter { !$0.isEmpty }
-                                    .joined(separator: " · "))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            }
-                        }
+                HStack(alignment: .top, spacing: 8) {
+                    Button(action: onOpenAuthor) {
+                        AvatarView(url: feed.avatar, size: 30)
+                            .applyZoomSource(
+                                id: "swipe-avatar-\(feed.id)-\(card.id)",
+                                in: zoomNamespace,
+                                cornerRadius: 15
+                            )
                     }
                     .buttonStyle(.plain)
 
-                    Spacer(minLength: 4)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(feed.username.isEmpty ? "匿名酷友" : feed.username)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text([Formatting.relativeTime(feed.dateline, fallback: feed.datelineText), feed.deviceTitle]
+                            .filter { !$0.isEmpty }
+                            .joined(separator: " · "))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onOpenFeed)
 
                     if let firstTag = feed.relationEntities.first {
                         Button {
-                            if !firstTag.url.isEmpty {
-                                appState.openRawLink(firstTag.url)
-                            } else {
-                                appState.push(.topic(tag: firstTag.title))
-                            }
+                            onOpenTopic(firstTag)
                         } label: {
                             Text(TopicItem.cleanTitle(firstTag.title))
                                 .font(.caption2.weight(.medium))

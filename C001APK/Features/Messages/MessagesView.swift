@@ -32,6 +32,7 @@ public struct MessagesView: View {
         .c001PageBackground()
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .c001MinimalBackButton(isActive: true)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 ToolbarCategoryStrip(
@@ -42,7 +43,10 @@ public struct MessagesView: View {
                         viewModel.unreadCount(for: seg, appState: appState)
                     },
                     badgeRevision: appState.readStateRevision,
-                    maxWidth: 230,
+                    budget: ToolbarStripBudget(
+                        hasBackButton: true,
+                        trailingCustomWidth: appState.accounts.isLoggedIn ? 84 : 0
+                    ),
                     onSelect: { seg in
                         withAnimation(.snappy(duration: 0.24)) {
                             viewModel.segment = seg
@@ -457,6 +461,26 @@ public struct MessagesView: View {
 
         // 2. Notification with resolved parent feed ID (comment, reply, @me, like) -> open FeedDetailView directly
         if !item.feedID.isEmpty {
+            if item.feedID == item.replyID && !item.replyID.isEmpty {
+                let targetReplyID = item.replyID
+                Task { @MainActor in
+                    do {
+                        let resolved = try await API.feedDetail(
+                            id: targetReplyID,
+                            allowPublicFallback: true,
+                            allowReplyResolution: true
+                        )
+                        appState.push(.feed(
+                            id: resolved.effectiveFeedID,
+                            initial: resolved,
+                            transitionID: transitionID
+                        ))
+                    } catch {
+                        _ = await appState.handleAPIError(error)
+                    }
+                }
+                return
+            }
             appState.push(.feed(
                 id: item.feedID,
                 initial: item.initialFeed,

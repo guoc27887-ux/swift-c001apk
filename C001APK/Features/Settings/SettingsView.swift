@@ -31,7 +31,20 @@ public struct SettingsView: View {
                         }
                         .tag(preset.id)
                     }
+                    HStack {
+                        Circle()
+                            .fill(settings.customAccentColor)
+                            .frame(width: 14, height: 14)
+                        Text("自定义颜色")
+                    }
+                    .tag(BrandPreset.customID)
                 }
+
+                ColorPicker(
+                    "自定义主题颜色",
+                    selection: customAccentColorBinding,
+                    supportsOpacity: false
+                )
 
                 Picker("深色模式", selection: $settings.appearanceMode) {
                     ForEach(AppearanceMode.allCases) { mode in
@@ -48,6 +61,7 @@ public struct SettingsView: View {
                     showRootTabEditor = true
                 }
 
+                Toggle("滑动时自动收起底栏", isOn: $settings.autoMinimizeTabBarOnScroll)
                 // ios18.10 诊断用：底栏收起引擎的实时状态（挂载/轮询到的
                 // 滚动视图/最近偏移/当前位移/应用位移/目标视图与定位方式或探针命中/命中栏/frame/循环计数），
                 // 小号灰字只读，页面可见时每 0.5 秒刷新一次。引擎侧见
@@ -285,5 +299,15 @@ public struct SettingsView: View {
         } catch {
             appState.showToast("检查更新失败：\(error.localizedDescription)")
         }
+    }
+
+    private var customAccentColorBinding: Binding<Color> {
+        Binding(
+            get: { appState.settings.accentColor },
+            set: { newColor in
+                appState.settings.customAccentColor = newColor
+                appState.settings.brandPresetIndex = BrandPreset.customID
+            }
+        )
     }
 }

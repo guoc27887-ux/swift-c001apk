@@ -167,7 +167,9 @@ public struct HistoryListView: View {
                                     ForEach(Array(mergedCloudRows.enumerated()), id: \.element.id) { idx, row in
                                         Group {
                                             if case let .feed(feed) = row {
-                                                FeedRowView(feed: feed, originBadgeIsCloud: true)
+                                                if !appState.deletedFeedIDs.contains(feed.id) {
+                                                    FeedRowView(feed: feed, originBadgeIsCloud: true)
+                                                }
                                             } else {
                                                 HomeRowRenderer(row: row)
                                             }
@@ -1543,13 +1545,14 @@ public struct UserRepliesListView: View {
         .c001PageBackground()
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .c001MinimalBackButton(isActive: true)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 ToolbarCategoryStrip(
                     items: ReplyBoxTab.allCases,
                     selection: activeTab,
                     titleProvider: \.rawValue,
-                    maxWidth: 260,
+                    budget: ToolbarStripBudget(hasBackButton: true),
                     onSelect: { tab in
                         withAnimation(.snappy(duration: 0.24)) {
                             activeTab = tab

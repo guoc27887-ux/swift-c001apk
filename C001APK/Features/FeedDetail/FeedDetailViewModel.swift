@@ -25,9 +25,11 @@ public final class FeedDetailViewModel {
     public private(set) var isLoadingAnswers = false
     public private(set) var isLoadingMoreAnswers = false
     public private(set) var isTogglingAuthorFollow = false
+    public private(set) var isTogglingPinReply = false
     public private(set) var hasMoreReplies = true
     public private(set) var hasMoreAnswers = true
     public private(set) var errorMessage: String?
+    public private(set) var isDeletedOrUnavailable = false
     public private(set) var didCheckScrollDetail = false
 
     private var currentReplyPage = 1
@@ -73,19 +75,45 @@ public final class FeedDetailViewModel {
     }
 
     public func loadAll(appState: AppState, forceRefreshDetail: Bool = false) async {
-        guard !feedID.isEmpty, feedID != "0" else {
+        isDeletedOrUnavailable = false
+        guard !feedID.isEmpty, feedID != "0", !feedID.hasPrefix("deleted-") else {
             isLoadingFeed = false
             isRefreshingDetail = false
             isResolvingInitialDetail = false
             isLoadingReplies = false
-            if feed == nil {
-                errorMessage = "无效的动态 ID"
-            }
+            feed = nil
+            isDeletedOrUnavailable = true
+            errorMessage = "该动态已被删除或不存在"
+            return
+        }
+
+        if feed?.isDeleted == true {
+            isLoadingFeed = false
+            isRefreshingDetail = false
+            isResolvingInitialDetail = false
+            isLoadingReplies = false
+            feed = nil
+            isDeletedOrUnavailable = true
+            errorMessage = "该动态已被删除或不存在"
+            appState.invalidateFeedDetailCache(id: feedID)
+            return
+        }
+
+        if appState.deletedFeedIDs.contains(feedID) {
+            isLoadingFeed = false
+            isRefreshingDetail = false
+            isResolvingInitialDetail = false
+            isLoadingReplies = false
+            feed = nil
+            isDeletedOrUnavailable = true
+            errorMessage = "该动态已被删除或不存在"
+            appState.invalidateFeedDetailCache(id: feedID)
             return
         }
 
         if !forceRefreshDetail,
            let cached = appState.cachedFeedDetail(id: feedID),
+           !cached.isDeleted,
            feed == nil || appState.verifiedDetailIDs.contains(feedID) {
             feed = cached
         }
@@ -115,10 +143,14 @@ public final class FeedDetailViewModel {
                 $0.entityType.lowercased() == "product" || $0.url.contains("/product/")
             }
             let shouldRefreshProductMeta = !alreadyVerified && initialFeed.priceText.isEmpty && (initialFeed.subTabID == "6" || hasProductRelation)
-            let willResolveRemote = initialFeed.needsDetailRefresh || shouldRefreshProductMeta
+            let shouldFetchPinnedRepliesMeta = hasSzlm && !alreadyVerified && initialFeed.topReplyRows.isEmpty && initialFeed.replyNum > 0
+            let willResolveRemote = initialFeed.needsDetailRefresh || shouldRefreshProductMeta || shouldFetchPinnedRepliesMeta
             let shouldReloadAnswers = initialFeed.kind == .question && (answers.isEmpty || forceRefreshDetail)
             isResolvingInitialDetail = initialFeed.needsDetailRefresh || shouldReloadAnswers
-            appState.cacheFeedDetail(initialFeed, verified: (!initialFeed.needsDetailRefresh && !shouldRefreshProductMeta) || alreadyVerified)
+            appState.cacheFeedDetail(
+                initialFeed,
+                verified: (!initialFeed.needsDetailRefresh && !shouldRefreshProductMeta && !shouldFetchPinnedRepliesMeta) || alreadyVerified
+            )
             appState.historyAndFav.recordVisit(initialFeed, enabled: appState.settings.recordHistory)
             async let repliesTask: Void = repliesDeferred
                 ? ()
@@ -130,7 +162,10 @@ public final class FeedDetailViewModel {
                 ? fetchFeedDetail(appState: appState)
                 : nil
             let (loadedDetail, _) = await (detailTask, answersTask)
-            if var loaded = loadedDetail {
+            if var loaded = loadedDetail,
+               !loaded.isDeleted,
+               !loaded.effectiveFeedID.isEmpty,
+               (loaded.id == feedID || loaded.effectiveFeedID == feedID) {
                 loaded.mergePreservedMetadata(from: initialFeed)
                 preheatFeedMedia(loaded)
                 if !Self.isBodyEquivalent(initialFeed, loaded) {
@@ -139,8 +174,13 @@ public final class FeedDetailViewModel {
                     withTransaction(tx) {
                         feed = loaded
                     }
+                    appState.cacheFeedDetail(loaded, verified: true)
+                } else if feed?.topReplyRows != loaded.topReplyRows {
+                    feed?.topReplyRows = loaded.topReplyRows
+                    appState.cacheFeedDetail(feed ?? loaded, verified: true)
+                } else {
+                    appState.cacheFeedDetail(loaded, verified: true)
                 }
-                appState.cacheFeedDetail(loaded, verified: true)
             }
             isResolvingInitialDetail = false
             isLoadingFeed = false
@@ -154,7 +194,10 @@ public final class FeedDetailViewModel {
             ? ()
             : await fetchReplies(page: 1, append: false, appState: appState)
 
-        if var loaded = await loadedFeed {
+        if var loaded = await loadedFeed,
+           !loaded.isDeleted,
+           !loaded.effectiveFeedID.isEmpty,
+           (loaded.id == feedID || loaded.effectiveFeedID == feedID) {
             if let initialFeed {
                 loaded.mergePreservedMetadata(from: initialFeed)
             }
@@ -207,11 +250,21 @@ public final class FeedDetailViewModel {
             appState.cacheFeedDetail(current, verified: true)
             return
         }
-        guard var loaded = await fetchFeedDetail(appState: appState) else { return }
+        guard var loaded = await fetchFeedDetail(appState: appState),
+              !loaded.isDeleted,
+              !loaded.effectiveFeedID.isEmpty,
+              (loaded.id == feedID || loaded.effectiveFeedID == feedID) else { return }
         loaded.mergePreservedMetadata(from: current)
         preheatFeedMedia(loaded)
         guard !Self.isBodyEquivalent(current, loaded) else {
-            appState.cacheFeedDetail(current, verified: true)
+            if current.topReplyRows != loaded.topReplyRows {
+                var synced = current
+                synced.topReplyRows = loaded.topReplyRows
+                feed = synced
+                appState.cacheFeedDetail(synced, verified: true)
+            } else {
+                appState.cacheFeedDetail(current, verified: true)
+            }
             return
         }
 
@@ -307,6 +360,13 @@ public final class FeedDetailViewModel {
         do {
             return try await API.feedDetail(id: feedID)
         } catch {
+            if let apiErr = error as? APIError, apiErr.isUnavailableOrDeletedFeedError {
+                isDeletedOrUnavailable = true
+                errorMessage = "该动态已被删除或不存在"
+                feed = nil
+                appState.invalidateFeedDetailCache(id: feedID)
+                return nil
+            }
             // If we already have the feed card summary from timeline, do not block
             // the user with an extra captcha popup just for refreshing detail metadata.
             if feed != nil, case APIError.captchaRequired = error {
@@ -314,7 +374,17 @@ public final class FeedDetailViewModel {
             }
             let retried = await appState.handleAPIError(error)
             if retried {
-                return try? await API.feedDetail(id: feedID)
+                do {
+                    return try await API.feedDetail(id: feedID)
+                } catch {
+                    if let apiErr = error as? APIError, apiErr.isUnavailableOrDeletedFeedError {
+                        isDeletedOrUnavailable = true
+                        errorMessage = "该动态已被删除或不存在"
+                        feed = nil
+                        appState.invalidateFeedDetailCache(id: feedID)
+                    }
+                    return nil
+                }
             } else if feed == nil {
                 errorMessage = error.localizedDescription
             }
@@ -433,24 +503,76 @@ public final class FeedDetailViewModel {
             appState.showLoginSheet = true
             return
         }
-        guard let idx = replies.firstIndex(where: { $0.id == reply.id }) else { return }
-        let target = !replies[idx].isLiked
-        replies[idx].isLiked = target
-        replies[idx].likeNum = max(0, replies[idx].likeNum + (target ? 1 : -1))
+        let replyIdx = replies.firstIndex(where: { $0.id == reply.id })
+        let topIdx = feed?.topReplyRows.firstIndex(where: { $0.id == reply.id })
+        guard replyIdx != nil || topIdx != nil else { return }
+
+        let currentLiked: Bool
+        if let replyIdx {
+            currentLiked = replies[replyIdx].isLiked
+        } else if let topIdx, let currentFeed = feed {
+            currentLiked = currentFeed.topReplyRows[topIdx].isLiked
+        } else {
+            return
+        }
+
+        let target = !currentLiked
+        if let replyIdx {
+            replies[replyIdx].isLiked = target
+            replies[replyIdx].likeNum = max(0, replies[replyIdx].likeNum + (target ? 1 : -1))
+        }
+        if let topIdx, var currentFeed = feed {
+            currentFeed.topReplyRows[topIdx].isLiked = target
+            currentFeed.topReplyRows[topIdx].likeNum = max(0, currentFeed.topReplyRows[topIdx].likeNum + (target ? 1 : -1))
+            feed = currentFeed
+        }
+
         do {
             try await API.likeReply(id: reply.id, liked: target)
+            if let currentFeed = feed, topIdx != nil {
+                appState.cacheFeedDetail(currentFeed, verified: appState.verifiedDetailIDs.contains(feedID))
+            }
         } catch {
-            replies[idx].isLiked = !target
-            replies[idx].likeNum = max(0, replies[idx].likeNum + (target ? -1 : 1))
+            if let replyIdx, replies.indices.contains(replyIdx) {
+                replies[replyIdx].isLiked = currentLiked
+                replies[replyIdx].likeNum = max(0, replies[replyIdx].likeNum + (target ? -1 : 1))
+            }
+            if let topIdx, var currentFeed = feed, currentFeed.topReplyRows.indices.contains(topIdx) {
+                currentFeed.topReplyRows[topIdx].isLiked = currentLiked
+                currentFeed.topReplyRows[topIdx].likeNum = max(0, currentFeed.topReplyRows[topIdx].likeNum + (target ? -1 : 1))
+                feed = currentFeed
+            }
             _ = await appState.handleAPIError(error)
         }
     }
 
     public func togglePinReply(_ reply: ReplyItem, appState: AppState) async {
+        guard !isTogglingPinReply else { return }
+        isTogglingPinReply = true
+        defer { isTogglingPinReply = false }
+
+        let shouldUnpin = reply.isTop
         do {
-            try await API.pinReply(feedID: feedID, replyID: reply.isTop ? nil : reply.id)
-            appState.showToast(reply.isTop ? "已取消置顶" : "已置顶评论")
-            await loadAll(appState: appState, forceRefreshDetail: true)
+            try await API.pinReply(feedID: feedID, replyID: shouldUnpin ? nil : reply.id)
+            withAnimation(.snappy(duration: 0.24)) {
+                for idx in replies.indices {
+                    replies[idx].isTop = (!shouldUnpin && replies[idx].id == reply.id)
+                }
+                if var currentFeed = feed {
+                    if shouldUnpin {
+                        currentFeed.topReplyRows.removeAll()
+                    } else {
+                        var pinnedCopy = reply
+                        pinnedCopy.isTop = true
+                        currentFeed.topReplyRows = [pinnedCopy]
+                    }
+                    feed = currentFeed
+                }
+            }
+            if let updatedFeed = feed {
+                appState.cacheFeedDetail(updatedFeed, verified: appState.verifiedDetailIDs.contains(feedID))
+            }
+            appState.showToast(shouldUnpin ? "已取消置顶" : "已置顶评论")
         } catch {
             _ = await appState.handleAPIError(error)
         }
@@ -460,6 +582,12 @@ public final class FeedDetailViewModel {
         do {
             try await API.deleteReply(id: reply.id)
             replies.removeAll { $0.id == reply.id }
+            if var currentFeed = feed {
+                currentFeed.topReplyRows.removeAll { $0.id == reply.id }
+                currentFeed.replyNum = max(0, currentFeed.replyNum - 1)
+                feed = currentFeed
+                appState.cacheFeedDetail(currentFeed, verified: appState.verifiedDetailIDs.contains(feedID))
+            }
             appState.showToast("已删除评论")
         } catch {
             _ = await appState.handleAPIError(error)
@@ -469,6 +597,7 @@ public final class FeedDetailViewModel {
     public func deleteFeed(appState: AppState) async -> Bool {
         do {
             try await API.deleteFeed(id: feedID)
+            appState.markFeedDeleted(id: feedID)
             appState.showToast("已删除动态")
             return true
         } catch {

@@ -10,6 +10,7 @@ public final class ComposeViewModel {
         public let id = UUID()
         public let image: UIImage
         public let jpegData: Data
+        public let resolution: String
     }
 
     public enum ProductSubTabOption: String, CaseIterable, Identifiable {
@@ -48,7 +49,15 @@ public final class ComposeViewModel {
     public func addImageData(_ data: Data) {
         guard let img = UIImage(data: data),
               let jpeg = img.jpegData(compressionQuality: 0.86) else { return }
-        pickedImages.append(PickedImage(image: img, jpegData: jpeg))
+        let pixelWidth = max(1, Int((img.size.width * img.scale).rounded()))
+        let pixelHeight = max(1, Int((img.size.height * img.scale).rounded()))
+        pickedImages.append(
+            PickedImage(
+                image: img,
+                jpegData: jpeg,
+                resolution: "\(pixelWidth)x\(pixelHeight)"
+            )
+        )
     }
 
     public func removeImage(id: UUID) {
@@ -103,7 +112,9 @@ public final class ComposeViewModel {
             for item in pickedImages {
                 let link = try await API.uploadImage(
                     data: item.jpegData,
-                    filename: "\(UUID().uuidString).jpg"
+                    filename: "\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()).jpg",
+                    mimeType: "image/jpeg",
+                    resolution: item.resolution
                 )
                 uploadedURLs.append(link)
             }

@@ -2,11 +2,15 @@ import CoolapkKit
 import SwiftUI
 
 public struct FollowView: View {
+    public let showsBackButton: Bool
+
     @Environment(AppState.self) private var appState
     @State private var viewModel = FollowViewModel()
     @State private var scrolledSegment: FollowSegment? = .all
 
-    public init() {}
+    public init(showsBackButton: Bool = false) {
+        self.showsBackButton = showsBackButton
+    }
 
     public var body: some View {
         let allSegs = FollowSegment.allCases
@@ -35,13 +39,17 @@ public struct FollowView: View {
             .c001PageBackground()
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .c001MinimalBackButton(isActive: showsBackButton)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     ToolbarCategoryStrip(
                         items: FollowSegment.allCases,
                         selection: viewModel.segment,
                         titleProvider: { $0.rawValue },
-                        maxWidth: 260,
+                        budget: ToolbarStripBudget(
+                            hasBackButton: showsBackButton,
+                            trailingIconCount: 1
+                        ),
                         onSelect: { seg in
                             withAnimation(.snappy(duration: 0.24)) {
                                 viewModel.segment = seg
@@ -98,17 +106,20 @@ public struct FollowSegmentPageView: View {
     let viewModel: FollowViewModel
     let seg: FollowSegment
     var isActivePage: Bool = true
+    var onScrollMetrics: ((VerticalScrollMetrics, VerticalScrollMetrics) -> Void)? = nil
     var onScrollDelta: ((CGFloat, CGFloat) -> Void)? = nil
 
     public init(
         viewModel: FollowViewModel,
         seg: FollowSegment,
         isActivePage: Bool = true,
+        onScrollMetrics: ((VerticalScrollMetrics, VerticalScrollMetrics) -> Void)? = nil,
         onScrollDelta: ((CGFloat, CGFloat) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.seg = seg
         self.isActivePage = isActivePage
+        self.onScrollMetrics = onScrollMetrics
         self.onScrollDelta = onScrollDelta
     }
 
@@ -190,10 +201,11 @@ public struct FollowSegmentPageView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .onScrollGeometryChange(for: CGFloat.self) { geo in
-                geo.contentOffset.y + geo.contentInsets.top
-            } action: { oldOffset, newOffset in
-                onScrollDelta?(oldOffset, newOffset)
+            .onScrollGeometryChange(for: VerticalScrollMetrics.self) { geo in
+                VerticalScrollMetrics(geometry: geo)
+            } action: { oldMetrics, newMetrics in
+                onScrollMetrics?(oldMetrics, newMetrics)
+                onScrollDelta?(oldMetrics.offset, newMetrics.offset)
             }
             .refreshable {
                 await viewModel.loadInitial(segment: seg, appState: appState, force: true)

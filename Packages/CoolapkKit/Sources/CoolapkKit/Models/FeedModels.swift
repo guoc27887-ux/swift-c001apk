@@ -272,18 +272,38 @@ public struct ForwardedContent: Hashable, Sendable, Codable {
     public var mediaItems: [FeedMedia]
     public var datelineText: String
     public var feedType: String
+    public var isDeleted: Bool
 
     public init(json: JSON) {
-        let resolvedID = json.id.exists ? json.id.identifier : json.entityId.identifier
-        id = resolvedID
+        let rawResolvedID = json.id.exists ? json.id.identifier : json.entityId.identifier
+        let deleted = FeedItem.indicatesDeletedOrUnavailable(json: json)
+            || rawResolvedID.isEmpty
+            || rawResolvedID == "0"
+        let cleanID = (deleted || rawResolvedID == "0") ? "" : rawResolvedID
+        id = cleanID
         uid = json.uid.identifier
         username = json.username.string
         avatar = coolapkNormalizedURL(json.userAvatar.string.isEmpty ? json.avatar.string : json.userAvatar.string)
         message = json.message.string
-        mediaItems = FeedMedia.from(json: json, contentId: resolvedID, contentType: .feed)
+        mediaItems = FeedMedia.from(json: json, contentId: cleanID, contentType: .feed)
         pics = mediaItems.map(\.sourceUrl)
         datelineText = json.dateline_text.string
         feedType = json.feedType.string
+        isDeleted = deleted
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        uid = try c.decodeIfPresent(String.self, forKey: .uid) ?? ""
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        avatar = try c.decodeIfPresent(String.self, forKey: .avatar) ?? ""
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        pics = try c.decodeIfPresent([String].self, forKey: .pics) ?? []
+        mediaItems = try c.decodeIfPresent([FeedMedia].self, forKey: .mediaItems) ?? []
+        datelineText = try c.decodeIfPresent(String.self, forKey: .datelineText) ?? ""
+        feedType = try c.decodeIfPresent(String.self, forKey: .feedType) ?? ""
+        isDeleted = try c.decodeIfPresent(Bool.self, forKey: .isDeleted) ?? false
     }
 }
 
@@ -902,10 +922,35 @@ public struct FeedItem: Identifiable, Hashable, Sendable, Codable {
     public var goodsListItemNum: Int
     public var goodsListVoteNum: Int
     public var goodsListItems: [FeedGoodsListItem]
+    public var isDeleted: Bool
 
     public var effectiveFeedID: String {
+        if isDeleted { return "" }
         let candidate = (targetFeedID.isEmpty || targetFeedID == "0") ? id : targetFeedID
-        return candidate == "0" ? "" : candidate
+        if candidate == "0" || candidate.hasPrefix("deleted-") { return "" }
+        return candidate
+    }
+
+    public static func indicatesDeletedOrUnavailable(json: JSON) -> Bool {
+        if json.is_delete.int > 0 || json.is_delete.bool { return true }
+        if json.deleted.int > 0 || json.deleted.bool { return true }
+        if json.is_deleted.int > 0 || json.is_deleted.bool { return true }
+        if json.status.exists && json.status.int < 0 { return true }
+        if json.block_status.exists && json.block_status.int != 0 { return true }
+        if json.blockStatus.exists && json.blockStatus.int != 0 { return true }
+        let plainMsg = FeedHTMLParser.plainText(json.message.string)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasUser = !json.uid.identifier.isEmpty
+            || !json.userInfo.uid.identifier.isEmpty
+            || !json.username.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let deletedKeywords = [
+            "该动态已被删除", "动态已被删除", "动态已删除", "原动态已被删除", "原动态已删除",
+            "内容已被删除", "帖子已被删除", "帖子不存在", "动态不存在", "无法访问该数据"
+        ]
+        if deletedKeywords.contains(where: { plainMsg.contains($0) }) && (!hasUser || plainMsg.count <= 24) {
+            return true
+        }
+        return false
     }
 
     public var isGoodsListFeed: Bool {
@@ -913,8 +958,68 @@ public struct FeedItem: Identifiable, Hashable, Sendable, Codable {
         return lower == "goodslist" || lower == "feedgoods" || !goodsListItems.isEmpty || !goodsListTitle.isEmpty
     }
 
+    public var hasInterleavedArticleContent: Bool {
+        guard !articleParts.isEmpty else { return false }
+        let hasTextPart = articleParts.contains { part in
+            (part.type == "text" || part.type == "title")
+                && (!part.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !part.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        let hasImagePart = articleParts.contains { $0.type == "image" && !$0.url.isEmpty }
+        guard hasTextPart || !cover.isEmpty else { return false }
+        if !cover.isEmpty && hasImagePart { return true }
+
+        var seenImage = false
+        for part in articleParts {
+            if part.type == "image" && !part.url.isEmpty {
+                if !part.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return true
+                }
+                seenImage = true
+            } else if seenImage && (part.type == "text" || part.type == "title" || part.type == "shareUrl") {
+                let body = part.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                let head = part.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !body.isEmpty || !head.isEmpty || !part.url.isEmpty {
+                    return true
+                }
+            }
+        }
+        let nonEmptyTextSegments = articleParts.filter {
+            ($0.type == "text" || $0.type == "title")
+                && (!partIsEmpty($0))
+        }.count
+        return nonEmptyTextSegments >= 2 && hasImagePart
+    }
+
+    private func partIsEmpty(_ part: FeedArticlePart) -> Bool {
+        part.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && part.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var resolvedNonInterleavedBodyMessage: String {
+        if !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return message
+        }
+        return articleParts
+            .compactMap { part -> String? in
+                guard part.type == "text" || part.type == "title" else { return nil }
+                let text = part.message.isEmpty ? part.title : part.message
+                return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+            }
+            .joined(separator: "\n")
+    }
+
+    public var resolvedNonInterleavedMediaItems: [FeedMedia] {
+        if !mediaItems.isEmpty {
+            return mediaItems
+        }
+        return articleParts.compactMap { part in
+            guard part.type == "image", !part.url.isEmpty else { return nil }
+            return FeedMedia(sourceUrl: part.url, contentId: id, contentType: .feed)
+        }
+    }
+
     public var needsDetailRefresh: Bool {
-        if kind == .feedArticle && articleParts.isEmpty { return true }
         if kind == .vote && vote == nil { return true }
         if (feedType.lowercased() == "goodslist" || feedType.lowercased() == "feedgoods") && goodsListItems.isEmpty { return true }
         if isTruncated || message.contains("查看更多") { return true }
@@ -981,6 +1086,7 @@ public struct FeedItem: Identifiable, Hashable, Sendable, Codable {
             && lhs.ratingInfo == rhs.ratingInfo
             && lhs.videoInfo == rhs.videoInfo
             && lhs.goodsListItems == rhs.goodsListItems
+            && lhs.isDeleted == rhs.isDeleted
     }
 
     public mutating func mergePreservedMetadata(from fallback: FeedItem) {
@@ -1031,21 +1137,39 @@ public struct FeedItem: Identifiable, Hashable, Sendable, Codable {
         let rawResolvedID = json.id.exists ? json.id.identifier : json.entityId.identifier
         let nonZeroResolvedID = rawResolvedID == "0" ? "" : rawResolvedID
         let rawEntityType = json.entityType.string.lowercased()
+        let isCollectionItemWrapper = rawEntityType.contains("collection")
+        let isOtherWrapper = !rawEntityType.isEmpty && rawEntityType != "feed"
         let explicitFeedID = [json.feed_id.identifier, json.feedId.identifier]
             .first { !$0.isEmpty && $0 != "0" }
-            ?? (!rawEntityType.isEmpty && rawEntityType != "feed"
+            ?? (isOtherWrapper
                 ? [json.fid.identifier, json.target_id.identifier].first { !$0.isEmpty && $0 != "0" }
                 : nil)
-            ?? Self.extractFeedIDFromURL(json.url.string)
+            ?? ((isCollectionItemWrapper || isOtherWrapper) ? Self.extractFeedIDFromURL(json.url.string) : nil)
             ?? ""
-        let isCollectionItemWrapper = rawEntityType.contains("collection")
-        let resolvedID = (isCollectionItemWrapper && !explicitFeedID.isEmpty)
-            ? explicitFeedID
-            : (!nonZeroResolvedID.isEmpty ? nonZeroResolvedID : explicitFeedID)
-        id = resolvedID
-        targetFeedID = (!explicitFeedID.isEmpty && !rawEntityType.isEmpty && rawEntityType != "feed")
-            ? explicitFeedID
-            : resolvedID
+        let missingCollectionTarget = isCollectionItemWrapper && explicitFeedID.isEmpty
+        let markedDeleted = Self.indicatesDeletedOrUnavailable(json: json) || missingCollectionTarget
+        let resolvedID: String
+        if markedDeleted {
+            if missingCollectionTarget {
+                resolvedID = "deleted-\(nonZeroResolvedID.isEmpty ? UUID().uuidString : nonZeroResolvedID)"
+            } else {
+                resolvedID = !nonZeroResolvedID.isEmpty
+                    ? nonZeroResolvedID
+                    : (!explicitFeedID.isEmpty ? explicitFeedID : "deleted-\(UUID().uuidString)")
+            }
+            id = resolvedID
+            targetFeedID = ""
+            isDeleted = true
+        } else {
+            resolvedID = (isCollectionItemWrapper && !explicitFeedID.isEmpty)
+                ? explicitFeedID
+                : (!nonZeroResolvedID.isEmpty ? nonZeroResolvedID : explicitFeedID)
+            id = resolvedID
+            targetFeedID = (!explicitFeedID.isEmpty && isOtherWrapper)
+                ? explicitFeedID
+                : resolvedID
+            isDeleted = resolvedID.isEmpty
+        }
         uid = json.uid.identifier.isEmpty ? json.userInfo.uid.identifier : json.uid.identifier
         username = json.username.string.isEmpty ? json.userInfo.username.string : json.username.string
         avatar = coolapkNormalizedURL(
@@ -1111,7 +1235,6 @@ public struct FeedItem: Identifiable, Hashable, Sendable, Codable {
         isTruncated = json.is_truncated.bool
             || json.issummary.int > 0
             || json.message.string.contains("查看更多")
-            || (isArticle && outputArray.isEmpty)
 
         isLiked = json.userAction.like.int > 0
         isFavorited = json.userAction.favorite.int > 0 || json.userAction.collect.int > 0
@@ -2024,6 +2147,7 @@ public struct FeedItem: Identifiable, Hashable, Sendable, Codable {
         goodsListItemNum = try c.decodeIfPresent(Int.self, forKey: .goodsListItemNum) ?? 0
         goodsListVoteNum = try c.decodeIfPresent(Int.self, forKey: .goodsListVoteNum) ?? 0
         goodsListItems = try c.decodeIfPresent([FeedGoodsListItem].self, forKey: .goodsListItems) ?? []
+        isDeleted = try c.decodeIfPresent(Bool.self, forKey: .isDeleted) ?? false
     }
 
     private static func extractFeedIDFromURL(_ rawURL: String) -> String? {

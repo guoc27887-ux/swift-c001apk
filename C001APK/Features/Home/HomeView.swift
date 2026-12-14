@@ -17,6 +17,8 @@ public struct HomeView: View {
     @State private var holdReleaseTask: Task<Void, Never>?
     @State private var avatarLongPressHapticTick = 0
     @State private var menuAvatarsByUID: [String: UIImage] = [:]
+    @State private var isWheelFocused = false
+    @State private var homeContainerHeight: CGFloat = 680
 
     public init() {}
 
@@ -43,6 +45,9 @@ public struct HomeView: View {
             return resolvedInitialTab
         }()
         let activeDisplayIndex = displayTabs.firstIndex(of: activeDisplayTab) ?? 0
+        let shouldPreserveTabInset = !appState.homeNavigationPath.isEmpty || isHoldingTabInsetForReturn || appState.isTabBarHidden(for: .home)
+        let missingTabInset = shouldPreserveTabInset ? max(0, lastRootBottomInset - currentSafeAreaBottom) : 0
+        let wheelKey = activeWheelKey(for: activeDisplayTab)
 
         ScrollViewReader { proxy in
             homeHorizontalPager(
@@ -51,15 +56,6 @@ public struct HomeView: View {
                 activeDisplayIndex: activeDisplayIndex
             )
             .c001PageBackground()
-            .safeAreaBar(edge: .top, spacing: 0) {
-                if case let .builtin(builtinTab) = activeDisplayTab {
-                    if builtinTab == .follow {
-                        followSegmentStrip(proxy: proxy)
-                    } else if let subCategories = viewModel.subCategoriesByTab[builtinTab], !subCategories.isEmpty {
-                        subCategoryStrip(categories: subCategories, for: builtinTab)
-                    }
-                }
-            }
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .onGeometryChange(for: CGFloat.self) { geo in
                 geo.safeAreaInsets.bottom
@@ -85,14 +81,25 @@ public struct HomeView: View {
                     }
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { geo in
+                geo.size.height
+            } action: { _, newHeight in
+                if newHeight > 1 {
+                    homeContainerHeight = newHeight
+                }
+            }
+            .onChange(of: wheelKey) { _, _ in
+                if isWheelFocused {
+                    isWheelFocused = false
+                }
+            }
             .onDisappear {
                 holdReleaseTask?.cancel()
                 holdReleaseTask = nil
+                isWheelFocused = false
             }
             .overlay(alignment: .bottomTrailing) {
                 if !appState.settings.hideHomePublishButton {
-                    let shouldPreserveTabInset = !appState.homeNavigationPath.isEmpty || isHoldingTabInsetForReturn || appState.isTabBarHidden(for: .home)
-                    let missingTabInset = shouldPreserveTabInset ? max(0, lastRootBottomInset - currentSafeAreaBottom) : 0
                     HomePublishFAB(fabState: fabState) {
                         if appState.accounts.isLoggedIn {
                             appState.composeMode = .newFeed
@@ -103,6 +110,27 @@ public struct HomeView: View {
                     .padding(.trailing, 16)
                     .padding(.bottom, 12 + missingTabInset)
                 }
+            }
+            .overlay {
+                if !wheelKey.isEmpty {
+                    CategoryWheelFocusScrim(isFocused: isWheelFocused)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                let wheelBottomInset = 12 + missingTabInset + (appState.settings.hideHomePublishButton ? 0 : 54)
+                Group {
+                    if !wheelKey.isEmpty {
+                        homeBottomWheel(for: activeDisplayTab, proxy: proxy)
+                            .transition(
+                                .opacity
+                                    .combined(with: .scale(scale: 0.84, anchor: .bottomTrailing))
+                                    .combined(with: .offset(y: 10))
+                            )
+                    }
+                }
+                .animation(.spring(response: 0.36, dampingFraction: 0.85), value: wheelKey)
+                .padding(.trailing, 16)
+                .padding(.bottom, wheelBottomInset)
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
@@ -118,7 +146,11 @@ public struct HomeView: View {
                         items: displayTabs,
                         selection: activeDisplayTab,
                         titleProvider: \.title,
-                        maxWidth: 252,
+                        budget: ToolbarStripBudget(
+                            hasBackButton: false,
+                            extraLeadingWidth: 66,
+                            trailingIconCount: 1
+                        ),
                         onSelect: { tab in
                             withAnimation(.snappy(duration: 0.24)) {
                                 pendingAlignmentTab = nil
@@ -349,33 +381,85 @@ public struct HomeView: View {
         ImagePipeline.shared.preheatRows(rows, from: index)
     }
 
-    private func followSegmentStrip(proxy: ScrollViewProxy) -> some View {
-        FloatingTabStrip(
+    private func activeWheelKey(for displayTab: HomeDisplayTab) -> String {
+        guard case let .builtin(builtinTab) = displayTab else { return "" }
+        if builtinTab == .follow {
+            return "follow-\(FollowSegment.allCases.count)"
+        }
+        if let subs = viewModel.subCategoriesByTab[builtinTab], subs.count > 1 {
+            return "\(builtinTab.rawValue)-\(subs.count)"
+        }
+        return ""
+    }
+
+    @ViewBuilder
+    private func homeBottomWheel(for displayTab: HomeDisplayTab, proxy: ScrollViewProxy) -> some View {
+        if case let .builtin(builtinTab) = displayTab {
+            if builtinTab == .follow {
+                followSegmentWheel(proxy: proxy)
+                    .id(builtinTab)
+            } else if let subCategories = viewModel.subCategoriesByTab[builtinTab], subCategories.count > 1 {
+                subCategoryWheel(categories: subCategories, for: builtinTab, proxy: proxy)
+                    .id(builtinTab)
+            }
+        }
+    }
+
+    private func followSegmentWheel(proxy: ScrollViewProxy) -> some View {
+        CategoryWheelDock(
             items: FollowSegment.allCases,
             selection: followViewModel.segment,
             titleProvider: { $0.rawValue },
+            isEdgeMinimized: fabState.isWheelEdgeMinimized,
+            maxExpandedHeight: max(220, homeContainerHeight - (appState.settings.hideHomePublishButton ? 0 : 54)),
             onSelect: { seg in
-                followViewModel.segment = seg
+                withAnimation(.snappy(duration: 0.24)) {
+                    followViewModel.segment = seg
+                }
             },
             onReselect: { seg in
                 withAnimation(.snappy) {
                     proxy.scrollTo("follow-top-\(seg.rawValue)", anchor: .top)
                     fabState.expandForScrollToTop(pageID: "follow-\(seg.rawValue)")
                 }
+            },
+            onFocusChanged: { focused in
+                isWheelFocused = focused
+            },
+            onExpandFromEdge: {
+                fabState.expandWheel(pageID: "follow-\(followViewModel.segment.rawValue)")
+            },
+            onMinimizeToEdge: {
+                fabState.minimizeWheel(pageID: "follow-\(followViewModel.segment.rawValue)")
             }
         )
     }
 
-    private func subCategoryStrip(categories: [HomeSection], for tab: HomeTabType) -> some View {
-        FloatingTabStrip(
+    private func subCategoryWheel(categories: [HomeSection], for tab: HomeTabType, proxy: ScrollViewProxy) -> some View {
+        CategoryWheelDock(
             items: categories,
             selection: viewModel.selectedSubCategoryByTab[tab],
             titleProvider: \.title,
+            isEdgeMinimized: fabState.isWheelEdgeMinimized,
+            maxExpandedHeight: max(220, homeContainerHeight - (appState.settings.hideHomePublishButton ? 0 : 54)),
             onSelect: { item in
+                fabState.expandForScrollToTop(pageID: HomeDisplayTab.builtin(tab).id)
                 Task { await viewModel.selectSubCategory(item, for: tab, appState: appState) }
             },
-            onReselect: { item in
-                Task { await viewModel.selectSubCategory(item, for: tab, appState: appState) }
+            onReselect: { _ in
+                withAnimation(.snappy) {
+                    proxy.scrollTo("home-top-\(HomeDisplayTab.builtin(tab).id)", anchor: .top)
+                    fabState.expandForScrollToTop(pageID: HomeDisplayTab.builtin(tab).id)
+                }
+            },
+            onFocusChanged: { focused in
+                isWheelFocused = focused
+            },
+            onExpandFromEdge: {
+                fabState.expandWheel(pageID: HomeDisplayTab.builtin(tab).id)
+            },
+            onMinimizeToEdge: {
+                fabState.minimizeWheel(pageID: HomeDisplayTab.builtin(tab).id)
             }
         )
     }
@@ -526,15 +610,17 @@ public struct HomeView: View {
             FollowSegmentPageView(
                 viewModel: followViewModel,
                 seg: activeSeg,
-                isActivePage: HomeDisplayTab.builtin(.follow) == activeDisplayTab
-            ) { oldOffset, newOffset in
-                fabState.recordScroll(
-                    pageID: "follow-\(activeSeg.rawValue)",
-                    oldOffset: oldOffset,
-                    newOffset: newOffset,
-                    isActivePage: HomeDisplayTab.builtin(.follow) == activeDisplayTab
-                )
-            }
+                isActivePage: HomeDisplayTab.builtin(.follow) == activeDisplayTab,
+                onScrollMetrics: { oldMetrics, newMetrics in
+                    fabState.recordScroll(
+                        pageID: "follow-\(activeSeg.rawValue)",
+                        oldOffset: oldMetrics.offset,
+                        newOffset: newMetrics.offset,
+                        isAtBottom: newMetrics.isAtBottom,
+                        isActivePage: HomeDisplayTab.builtin(.follow) == activeDisplayTab
+                    )
+                }
+            )
         } else {
             let rows = viewModel.rowsByTab[tab] ?? []
             let isLoading = viewModel.loadingTabs.contains(tab)
@@ -592,13 +678,14 @@ public struct HomeView: View {
                     .allowsHitTesting(false)
                 }
             }
-            .onScrollGeometryChange(for: CGFloat.self) { geo in
-                geo.contentOffset.y + geo.contentInsets.top
-            } action: { oldOffset, newOffset in
+            .onScrollGeometryChange(for: VerticalScrollMetrics.self) { geo in
+                VerticalScrollMetrics(geometry: geo)
+            } action: { oldMetrics, newMetrics in
                 fabState.recordScroll(
                     pageID: HomeDisplayTab.builtin(tab).id,
-                    oldOffset: oldOffset,
-                    newOffset: newOffset,
+                    oldOffset: oldMetrics.offset,
+                    newOffset: newMetrics.offset,
+                    isAtBottom: newMetrics.isAtBottom,
                     isActivePage: HomeDisplayTab.builtin(tab) == activeDisplayTab
                 )
             }
@@ -665,13 +752,14 @@ public struct HomeView: View {
                 .allowsHitTesting(false)
             }
         }
-        .onScrollGeometryChange(for: CGFloat.self) { geo in
-            geo.contentOffset.y + geo.contentInsets.top
-        } action: { oldOffset, newOffset in
+        .onScrollGeometryChange(for: VerticalScrollMetrics.self) { geo in
+            VerticalScrollMetrics(geometry: geo)
+        } action: { oldMetrics, newMetrics in
             fabState.recordScroll(
                 pageID: HomeDisplayTab.server(tab).id,
-                oldOffset: oldOffset,
-                newOffset: newOffset,
+                oldOffset: oldMetrics.offset,
+                newOffset: newMetrics.offset,
+                isAtBottom: newMetrics.isAtBottom,
                 isActivePage: HomeDisplayTab.server(tab) == activeDisplayTab
             )
         }
@@ -1004,10 +1092,22 @@ struct RootTabsEditorSheet: View {
 @Observable
 private final class HomeFabState {
     var isCollapsed = false
+    var isWheelEdgeMinimized = false
     var offsetsByPageID: [String: CGFloat] = [:]
+    @ObservationIgnored
+    private var isAtBottomByPageID: [String: Bool] = [:]
+    @ObservationIgnored
+    private var manualWheelExpandFloorByPageID: [String: CGFloat] = [:]
 
-    func recordScroll(pageID: String, oldOffset: CGFloat, newOffset: CGFloat, isActivePage: Bool) {
+    func recordScroll(
+        pageID: String,
+        oldOffset: CGFloat,
+        newOffset: CGFloat,
+        isAtBottom: Bool = false,
+        isActivePage: Bool
+    ) {
         offsetsByPageID[pageID] = newOffset
+        isAtBottomByPageID[pageID] = isAtBottom
         guard isActivePage else { return }
         let delta = newOffset - oldOffset
         if newOffset <= 12 {
@@ -1015,20 +1115,63 @@ private final class HomeFabState {
         } else if (delta > 2 && newOffset > 40) || (newOffset > 80 && delta >= 0) {
             if !isCollapsed { isCollapsed = true }
         }
+
+        if newOffset <= 18 || isAtBottom {
+            manualWheelExpandFloorByPageID[pageID] = (isAtBottom && newOffset > 18) ? newOffset : nil
+            if isWheelEdgeMinimized { isWheelEdgeMinimized = false }
+        } else if delta > 0 {
+            let canMinimizeFromFloor = manualWheelExpandFloorByPageID[pageID].map { newOffset >= $0 + 28 }
+                ?? (newOffset > 44 && delta > 2)
+            if canMinimizeFromFloor {
+                manualWheelExpandFloorByPageID[pageID] = nil
+                if !isWheelEdgeMinimized { isWheelEdgeMinimized = true }
+            }
+        } else if delta < 0 {
+            if !isWheelEdgeMinimized, let floor = manualWheelExpandFloorByPageID[pageID] {
+                manualWheelExpandFloorByPageID[pageID] = min(floor, newOffset)
+            }
+        }
     }
 
     func syncForActivePage(pageID: String) {
         let currentOffset = offsetsByPageID[pageID] ?? 0
+        let atBottom = isAtBottomByPageID[pageID] ?? false
         let shouldCollapse = currentOffset > 40
         if isCollapsed != shouldCollapse {
             isCollapsed = shouldCollapse
+        }
+        let shouldMinimizeWheel = (currentOffset > 60) && !atBottom
+        if isWheelEdgeMinimized != shouldMinimizeWheel {
+            isWheelEdgeMinimized = shouldMinimizeWheel
+        }
+        if atBottom && currentOffset > 18 {
+            manualWheelExpandFloorByPageID[pageID] = currentOffset
         }
     }
 
     func expandForScrollToTop(pageID: String) {
         offsetsByPageID[pageID] = 0
+        isAtBottomByPageID[pageID] = false
+        manualWheelExpandFloorByPageID[pageID] = nil
         if isCollapsed {
             isCollapsed = false
+        }
+        if isWheelEdgeMinimized {
+            isWheelEdgeMinimized = false
+        }
+    }
+
+    func expandWheel(pageID: String) {
+        manualWheelExpandFloorByPageID[pageID] = offsetsByPageID[pageID] ?? 0
+        if isWheelEdgeMinimized {
+            isWheelEdgeMinimized = false
+        }
+    }
+
+    func minimizeWheel(pageID: String) {
+        manualWheelExpandFloorByPageID[pageID] = nil
+        if !isWheelEdgeMinimized {
+            isWheelEdgeMinimized = true
         }
     }
 }

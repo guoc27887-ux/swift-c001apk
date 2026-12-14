@@ -60,7 +60,10 @@ public struct SearchView: View {
                         items: SearchCategory.allCases,
                         selection: viewModel.category,
                         titleProvider: { $0.label },
-                        maxWidth: 256,
+                        budget: ToolbarStripBudget(
+                            hasBackButton: false,
+                            trailingIconCount: 1
+                        ),
                         onSelect: { cat in
                             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                             withAnimation(.snappy(duration: 0.24)) {
@@ -346,7 +349,12 @@ public struct SearchView: View {
                 ? feed.messageTitle
                 : FeedHTMLParser.plainText(feed.message).trimmingCharacters(in: .whitespacesAndNewlines)
             Button {
-                appState.push(.feed(id: feed.effectiveFeedID, initial: feed))
+                let targetID = feed.effectiveFeedID
+                if feed.isDeleted || targetID.isEmpty {
+                    appState.showToast("该动态已被删除或不存在")
+                } else {
+                    appState.push(.feed(id: targetID, initial: feed))
+                }
             } label: {
                 HStack(alignment: .top, spacing: 10) {
                     Text("\(rank)")
@@ -606,6 +614,7 @@ public struct ScopedSearchView: View {
         .c001PageBackground()
         .navigationTitle(isShowingResults ? "" : (context.title.isEmpty ? "搜索\(context.kind.scopeLabel)" : "\(context.kind.scopeLabel)：\(context.title)"))
         .navigationBarTitleDisplayMode(.inline)
+        .c001MinimalBackButton(isActive: isShowingResults)
         .searchable(
             text: $viewModel.query,
             placement: .navigationBarDrawer(displayMode: .always),
@@ -625,7 +634,10 @@ public struct ScopedSearchView: View {
                         items: availableFilters,
                         selection: viewModel.feedFilter,
                         titleProvider: { $0.label },
-                        maxWidth: 240,
+                        budget: ToolbarStripBudget(
+                            hasBackButton: true,
+                            trailingIconCount: 1
+                        ),
                         onSelect: { filter in
                             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                             withAnimation(.snappy(duration: 0.24)) {

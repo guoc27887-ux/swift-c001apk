@@ -30,6 +30,18 @@ public enum APIError: LocalizedError, Sendable {
             return text
         }
     }
+
+    public var isUnavailableOrDeletedFeedError: Bool {
+        guard case let .message(text) = self else { return false }
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return lower.contains("已删除")
+            || lower.contains("已被删除")
+            || lower.contains("不存在")
+            || lower.contains("无法访问")
+            || lower.contains("被屏蔽")
+            || lower.contains("已屏蔽")
+            || lower.contains("未找到")
+    }
 }
 
 public enum CoolapkLog: Sendable {

@@ -27,7 +27,7 @@ public struct RootTabView: View {
                 }
             }
             .tabViewStyle(.sidebarAdaptable)
-            .tabBarMinimizeBehavior(.onScrollDown)
+            .tabBarMinimizeBehavior(appState.settings.autoMinimizeTabBarOnScroll ? .onScrollDown : .never)
             .ignoresSafeArea(state.composeMode != nil ? .keyboard : [], edges: .bottom)
             .environment(\.zoomNamespace, appZoomNamespace)
             .environment(\.oledPureBlack, appState.settings.useOledPureBlackDarkMode)
@@ -112,42 +112,69 @@ public struct RootTabView: View {
 
     @ViewBuilder
     private func tabNavigationStack(for tab: RootTab, state: Bindable<AppState>) -> some View {
+        Group {
+            switch tab {
+            case .home:
+                NavigationStack(path: state.homeNavigationPath) {
+                    HomeView()
+                        .navigationDestination(for: AppRoute.self, destination: destinationView)
+                }
+            case .partition:
+                NavigationStack(path: state.partitionNavigationPath) {
+                    PartitionHubView()
+                        .c001NativeTopBar()
+                        .navigationDestination(for: AppRoute.self, destination: destinationView)
+                }
+            case .follow:
+                NavigationStack(path: state.followNavigationPath) {
+                    FollowView(showsBackButton: false)
+                        .c001NativeTopBar()
+                        .navigationDestination(for: AppRoute.self, destination: destinationView)
+                }
+            case .swipe:
+                NavigationStack(path: state.swipeNavigationPath) {
+                    SwipeDeckView()
+                        .c001NativeTopBar()
+                        .navigationDestination(for: AppRoute.self, destination: destinationView)
+                }
+            case .profile:
+                NavigationStack(path: state.profileNavigationPath) {
+                    ProfileTabView()
+                        .c001NativeTopBar()
+                        .navigationDestination(for: AppRoute.self, destination: destinationView)
+                }
+            case .search:
+                NavigationStack(path: state.searchNavigationPath) {
+                    SearchView()
+                        .c001NativeTopBar()
+                        .navigationDestination(for: AppRoute.self, destination: destinationView)
+                }
+            }
+        }
+        .measureToolbarContainerWidth()
+        .background {
+            RootTabBarVisibilityReconciler(
+                isSelectedTab: appState.selectedTab == tab,
+                shouldHideTabBar: appState.activeTopRoute?.requiresHiddenTabBar == true,
+                hasHiddenSeed: appState.hiddenTabBarSeed != nil,
+                pathCount: navigationPathCount(for: tab),
+                onClearTabSeed: {
+                    appState.clearTabBarHiddenForTab(tab)
+                }
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func navigationPathCount(for tab: RootTab) -> Int {
         switch tab {
-        case .home:
-            NavigationStack(path: state.homeNavigationPath) {
-                HomeView()
-                    .navigationDestination(for: AppRoute.self, destination: destinationView)
-            }
-        case .partition:
-            NavigationStack(path: state.partitionNavigationPath) {
-                PartitionHubView()
-                    .c001NativeTopBar()
-                    .navigationDestination(for: AppRoute.self, destination: destinationView)
-            }
-        case .follow:
-            NavigationStack(path: state.followNavigationPath) {
-                FollowView()
-                    .c001NativeTopBar()
-                    .navigationDestination(for: AppRoute.self, destination: destinationView)
-            }
-        case .swipe:
-            NavigationStack(path: state.swipeNavigationPath) {
-                SwipeDeckView()
-                    .c001NativeTopBar()
-                    .navigationDestination(for: AppRoute.self, destination: destinationView)
-            }
-        case .profile:
-            NavigationStack(path: state.profileNavigationPath) {
-                ProfileTabView()
-                    .c001NativeTopBar()
-                    .navigationDestination(for: AppRoute.self, destination: destinationView)
-            }
-        case .search:
-            NavigationStack(path: state.searchNavigationPath) {
-                SearchView()
-                    .c001NativeTopBar()
-                    .navigationDestination(for: AppRoute.self, destination: destinationView)
-            }
+        case .home: appState.homeNavigationPath.count
+        case .partition: appState.partitionNavigationPath.count
+        case .follow: appState.followNavigationPath.count
+        case .swipe: appState.swipeNavigationPath.count
+        case .profile: appState.profileNavigationPath.count
+        case .search: appState.searchNavigationPath.count
         }
     }
 
@@ -254,7 +281,7 @@ public struct AppRouteDestinationView: View {
             PartitionHubView()
                 .c001NativeTopBar()
         case let .followFeed(transitionID):
-            FollowView()
+            FollowView(showsBackButton: true)
                 .c001NativeTopBar()
                 .applyZoomTransition(sourceID: transitionID, in: zoomNamespace)
         case let .productCategoryBrowser(initialCategory, transitionID):
@@ -335,26 +362,28 @@ public struct AppRouteDestinationView: View {
     }
 }
 
-private struct TabBarHiddenRouteModifier: ViewModifier {
-    @Environment(AppState.self) private var appState
-    @State private var routeSeed = UUID().uuidString
-    @State private var observedTab: RootTab?
-
-    private func routeRequiresHiddenTabBar(_ route: AppRoute?) -> Bool {
-        switch route {
+private extension AppRoute {
+    var requiresHiddenTabBar: Bool {
+        switch self {
         case .messages, .chat, .web:
             return true
         default:
             return false
         }
     }
+}
+
+private struct TabBarHiddenRouteModifier: ViewModifier {
+    @Environment(AppState.self) private var appState
+    @State private var routeSeed = UUID().uuidString
+    @State private var observedTab: RootTab?
 
     private var activeTopKeepsTabBarHidden: Bool {
-        routeRequiresHiddenTabBar(appState.activeTopRoute)
+        appState.activeTopRoute?.requiresHiddenTabBar == true
     }
 
     private var previousRouteKeepsTabBarHidden: Bool {
-        routeRequiresHiddenTabBar(appState.previousRouteBeforeTop)
+        appState.previousRouteBeforeTop?.requiresHiddenTabBar == true
     }
 
     func body(content: Content) -> some View {
@@ -376,14 +405,21 @@ private struct TabBarHiddenRouteModifier: ViewModifier {
                         }
                     },
                     onShouldReveal: { tabBarController, animated in
+                        if !activeTopKeepsTabBarHidden {
+                            appState.clearTabBarHiddenForTab(observedTab ?? appState.selectedTab)
+                        }
                         appState.clearTabBarHidden(seed: routeSeed)
                         if appState.hiddenTabBarSeed == nil,
+                           !activeTopKeepsTabBarHidden,
                            let tabBarController,
                            tabBarController.isTabBarHidden {
                             tabBarController.setTabBarHidden(false, animated: animated)
                         }
                     },
                     onRemovedFromStack: { tabBarController in
+                        if !activeTopKeepsTabBarHidden {
+                            appState.clearTabBarHiddenForTab(observedTab ?? appState.selectedTab)
+                        }
                         appState.clearTabBarHidden(seed: routeSeed)
                         if appState.hiddenTabBarSeed == nil,
                            !activeTopKeepsTabBarHidden,
@@ -421,6 +457,10 @@ private struct TabBarRouteLifecycleObserver: UIViewControllerRepresentable {
         updateCallbacks(on: uiViewController)
     }
 
+    static func dismantleUIViewController(_ uiViewController: ObserverViewController, coordinator: ()) {
+        uiViewController.handleDismantle()
+    }
+
     private func updateCallbacks(on controller: ObserverViewController) {
         controller.shouldStayHiddenOnChildPush = shouldStayHiddenOnChildPush
         controller.shouldStayHiddenOnPop = shouldStayHiddenOnPop
@@ -436,21 +476,65 @@ private struct TabBarRouteLifecycleObserver: UIViewControllerRepresentable {
         var onShouldReveal: (@MainActor (UITabBarController?, Bool) -> Void)?
         var onRemovedFromStack: (@MainActor (UITabBarController?) -> Void)?
 
+        private weak var cachedTabBarController: UITabBarController?
+        private var lifecycleGeneration: UInt64 = 0
+
         override func viewDidLoad() {
             super.viewDidLoad()
             view.backgroundColor = .clear
             view.isUserInteractionEnabled = false
         }
 
+        private func resolvedTabBarController() -> UITabBarController? {
+            let found = (parent ?? self).tabBarController ?? tabBarController ?? cachedTabBarController
+            if let found {
+                cachedTabBarController = found
+            }
+            return found
+        }
+
+        private func isActiveInNavigationStack() -> Bool {
+            let host = parent ?? self
+            if host.isBeingDismissed || host.isMovingFromParent {
+                return false
+            }
+            if let nav = host.navigationController {
+                return nav.viewControllers.contains(host)
+            }
+            return false
+        }
+
+        func handleDismantle() {
+            lifecycleGeneration &+= 1
+            let tb = resolvedTabBarController()
+            let removeAction = onRemovedFromStack
+            if let tb, tb.isTabBarHidden, shouldStayHiddenOnPop?() != true, shouldStayHiddenOnChildPush?() != true {
+                tb.setTabBarHidden(false, animated: true)
+            }
+            Task { @MainActor [weak tb] in
+                removeAction?(tb)
+            }
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            _ = resolvedTabBarController()
+        }
+
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
-            let tb = parent?.tabBarController ?? tabBarController
+            lifecycleGeneration &+= 1
+            let appearGen = lifecycleGeneration
+            let tb = resolvedTabBarController()
             if let coordinator = transitionCoordinator, coordinator.isInteractive {
                 // Interactive return back to this hidden-bar screen: commit hide cleanly once finger releases without cancelling.
                 coordinator.notifyWhenInteractionChanges { [weak self, weak tb] context in
                     guard !context.isCancelled else { return }
                     Task { @MainActor [weak self, weak tb] in
-                        self?.onWillAppear?(tb, true)
+                        guard let self,
+                              self.lifecycleGeneration == appearGen,
+                              self.isActiveInNavigationStack() else { return }
+                        self.onWillAppear?(tb, true)
                     }
                 }
             } else {
@@ -460,8 +544,9 @@ private struct TabBarRouteLifecycleObserver: UIViewControllerRepresentable {
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
+            lifecycleGeneration &+= 1
             let host: UIViewController = parent ?? self
-            let tb = host.tabBarController ?? tabBarController
+            let tb = resolvedTabBarController()
             let isPopping: Bool = {
                 if host.isMovingFromParent || host.isBeingDismissed { return true }
                 if let nav = host.navigationController {
@@ -482,25 +567,56 @@ private struct TabBarRouteLifecycleObserver: UIViewControllerRepresentable {
                 return
             }
 
+            let revealAction = onShouldReveal
+            let keepHiddenOnPop = shouldStayHiddenOnPop
+            let stayHiddenOnPush = shouldStayHiddenOnChildPush
+
+            func reconcileAfterTransition(delayNanoseconds: UInt64) {
+                Task { @MainActor [weak tb] in
+                    try? await Task.sleep(nanoseconds: delayNanoseconds)
+                    guard keepHiddenOnPop?() != true, stayHiddenOnPush?() != true else { return }
+                    revealAction?(tb, false)
+                }
+            }
+
             if let coordinator = transitionCoordinator, coordinator.isInteractive {
                 // Interactive swipe-back: do NOT toggle tab bar mid-drag (avoids grey placeholder flash);
-                // reveal with animation right when the user releases finger and commits the return.
-                coordinator.notifyWhenInteractionChanges { [weak self, weak tb] context in
+                // capture closures without `[weak self]` so rapid SwiftUI teardown cannot drop the reveal.
+                coordinator.notifyWhenInteractionChanges { [weak tb] context in
                     guard !context.isCancelled else { return }
-                    Task { @MainActor [weak self, weak tb] in
-                        guard self?.shouldStayHiddenOnPop?() != true else { return }
-                        self?.onShouldReveal?(tb, true)
+                    Task { @MainActor [weak tb] in
+                        guard keepHiddenOnPop?() != true else { return }
+                        revealAction?(tb, true)
+                        reconcileAfterTransition(delayNanoseconds: 280_000_000)
+                    }
+                }
+                coordinator.animate(alongsideTransition: nil) { [weak tb] context in
+                    guard !context.isCancelled else { return }
+                    Task { @MainActor [weak tb] in
+                        guard keepHiddenOnPop?() != true else { return }
+                        revealAction?(tb, false)
                     }
                 }
             } else {
-                onShouldReveal?(tb, animated)
+                revealAction?(tb, animated)
+                if let coordinator = transitionCoordinator {
+                    coordinator.animate(alongsideTransition: nil) { [weak tb] context in
+                        guard !context.isCancelled else { return }
+                        Task { @MainActor [weak tb] in
+                            guard keepHiddenOnPop?() != true else { return }
+                            revealAction?(tb, false)
+                        }
+                    }
+                    reconcileAfterTransition(delayNanoseconds: 380_000_000)
+                }
             }
         }
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
+            lifecycleGeneration &+= 1
             let host: UIViewController = parent ?? self
-            let tb = host.tabBarController ?? tabBarController
+            let tb = resolvedTabBarController()
             let removed: Bool
             if host.isBeingDismissed || host.isMovingFromParent {
                 removed = true
@@ -511,6 +627,160 @@ private struct TabBarRouteLifecycleObserver: UIViewControllerRepresentable {
             }
             if removed {
                 onRemovedFromStack?(tb)
+            }
+        }
+    }
+}
+
+/// Reconciles `UITabBarController.isTabBarHidden` at the root of each tab stack so
+/// interrupted zoom/push transitions can never leave a parent screen without its tab bar.
+private struct RootTabBarVisibilityReconciler: UIViewControllerRepresentable {
+    let isSelectedTab: Bool
+    let shouldHideTabBar: Bool
+    let hasHiddenSeed: Bool
+    let pathCount: Int
+    let onClearTabSeed: @MainActor () -> Void
+
+    func makeUIViewController(context: Context) -> ReconcilerViewController {
+        let controller = ReconcilerViewController()
+        applyState(to: controller)
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: ReconcilerViewController, context: Context) {
+        applyState(to: uiViewController)
+        uiViewController.reconcileIfNeeded()
+    }
+
+    private func applyState(to controller: ReconcilerViewController) {
+        controller.isSelectedTab = isSelectedTab
+        controller.shouldHideTabBar = shouldHideTabBar
+        controller.hasHiddenSeed = hasHiddenSeed
+        controller.onClearTabSeed = onClearTabSeed
+    }
+
+    final class ReconcilerViewController: UIViewController {
+        var isSelectedTab = false
+        var shouldHideTabBar = false
+        var hasHiddenSeed = false
+        var onClearTabSeed: (@MainActor () -> Void)?
+
+        private weak var cachedTabBarController: UITabBarController?
+        private var reconcileTask: Task<Void, Never>?
+        private var reconcileGeneration: UInt64 = 0
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.isUserInteractionEnabled = false
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            _ = resolvedTabBarController()
+        }
+
+        private func resolvedTabBarController() -> UITabBarController? {
+            let found = (parent ?? self).tabBarController ?? tabBarController ?? cachedTabBarController
+            if let found {
+                cachedTabBarController = found
+            }
+            return found
+        }
+
+        private func resolvedNavigationController() -> UINavigationController? {
+            if let direct = navigationController ?? parent?.navigationController {
+                return direct
+            }
+            var queue: [UIViewController] = parent?.children ?? children
+            while !queue.isEmpty {
+                let candidate = queue.removeFirst()
+                if let nav = candidate as? UINavigationController {
+                    return nav
+                }
+                queue.append(contentsOf: candidate.children)
+            }
+            return nil
+        }
+
+        func reconcileIfNeeded() {
+            guard isSelectedTab, !shouldHideTabBar else {
+                reconcileGeneration &+= 1
+                reconcileTask?.cancel()
+                reconcileTask = nil
+                return
+            }
+
+            guard let tb = resolvedTabBarController() else { return }
+            let nav = resolvedNavigationController()
+            let coordinator = nav?.transitionCoordinator
+
+            guard tb.isTabBarHidden || hasHiddenSeed || coordinator != nil else {
+                reconcileGeneration &+= 1
+                reconcileTask?.cancel()
+                reconcileTask = nil
+                return
+            }
+
+            if let coordinator, coordinator.isInteractive {
+                reconcileGeneration &+= 1
+                let gen = reconcileGeneration
+                coordinator.notifyWhenInteractionChanges { [weak self] context in
+                    guard !context.isCancelled else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.reconcileGeneration == gen else { return }
+                        self.revealAndScheduleConfirmation(animated: true)
+                    }
+                }
+                return
+            }
+
+            let gen = revealAndScheduleConfirmation(animated: true)
+
+            if let coordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.reconcileGeneration == gen else { return }
+                        self.ensureTabBarVisibleNow(animated: false)
+                    }
+                }
+            }
+        }
+
+        @discardableResult
+        private func revealAndScheduleConfirmation(animated: Bool) -> UInt64 {
+            reconcileGeneration &+= 1
+            let gen = reconcileGeneration
+            reconcileTask?.cancel()
+
+            guard isSelectedTab, !shouldHideTabBar else { return gen }
+            if let tb = resolvedTabBarController(), tb.isTabBarHidden {
+                tb.setTabBarHidden(false, animated: animated)
+            }
+
+            reconcileTask = Task { @MainActor [weak self] in
+                guard let self, self.reconcileGeneration == gen else { return }
+                self.ensureTabBarVisibleNow(animated: animated)
+
+                for delayNs in [180_000_000 as UInt64, 270_000_000 as UInt64] {
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    guard !Task.isCancelled,
+                          self.reconcileGeneration == gen,
+                          self.isSelectedTab,
+                          !self.shouldHideTabBar else { return }
+                    self.ensureTabBarVisibleNow(animated: false)
+                }
+            }
+            return gen
+        }
+
+        private func ensureTabBarVisibleNow(animated: Bool) {
+            guard isSelectedTab, !shouldHideTabBar else { return }
+            if hasHiddenSeed {
+                onClearTabSeed?()
+            }
+            if let tb = resolvedTabBarController(), tb.isTabBarHidden {
+                tb.setTabBarHidden(false, animated: animated)
             }
         }
     }

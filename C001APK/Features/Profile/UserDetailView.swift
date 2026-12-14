@@ -1,5 +1,6 @@
 import CoolapkKit
 import SwiftUI
+import UIKit
 
 public struct UserDetailView: View {
     public let uid: String
@@ -168,22 +169,30 @@ public struct UserDetailView: View {
                     headerCard
                         .padding(.top, 8)
                 } tabStrip: {
-                    FloatingTabStrip(
-                        items: visibleUserTabs,
-                        selection: tab,
-                        titleProvider: { $0.rawValue },
-                        onSelect: { selected in
-                            pendingInitialTab = nil
-                            tab = selected
-                        },
-                        onReselect: { current in
-                            withAnimation(.snappy) {
-                                proxy.scrollTo("user-top-\(current.rawValue)", anchor: .top)
-                            }
-                        }
-                    )
+                    EmptyView()
                 }
             }
+            .bottomCategoryWheel(
+                items: visibleUserTabs,
+                selection: tab,
+                titleProvider: { $0.rawValue },
+                isEdgeMinimized: headerScroll.isWheelEdgeMinimized,
+                onSelect: { selected in
+                    pendingInitialTab = nil
+                    tab = selected
+                },
+                onReselect: { current in
+                    withAnimation(.snappy) {
+                        proxy.scrollTo("user-top-\(current.rawValue)", anchor: .top)
+                    }
+                },
+                onExpandFromEdge: {
+                    headerScroll.expandWheel()
+                },
+                onMinimizeToEdge: {
+                    headerScroll.minimizeWheel()
+                }
+            )
             .c001PageBackground()
             .navigationTitle(displayTitle)
             .navigationBarTitleDisplayMode(.inline)
@@ -396,7 +405,7 @@ public struct UserDetailView: View {
         ScrollView {
             VStack(spacing: 0) {
                 Color.clear
-                    .frame(height: max(0, headerScroll.topSpacerHeight(hasHeader: true, hasStrip: true)))
+                    .frame(height: max(0, headerScroll.topSpacerHeight(hasHeader: true, hasStrip: false)))
                     .id("user-top-\(item.rawValue)")
                 LazyVStack(alignment: .leading, spacing: 10) {
                     tabBody(for: item)
@@ -410,10 +419,10 @@ public struct UserDetailView: View {
             }
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .onScrollGeometryChange(for: CGFloat.self) { geo in
-            geo.contentOffset.y + geo.contentInsets.top
-        } action: { _, newOffset in
-            headerScroll.recordScrollOffset(newOffset, for: item)
+        .onScrollGeometryChange(for: VerticalScrollMetrics.self) { geo in
+            VerticalScrollMetrics(geometry: geo)
+        } action: { _, metrics in
+            headerScroll.recordScrollMetrics(metrics, for: item)
         }
         .refreshable {
             await reloadProfileHeader(showPromptOnCaptcha: true)
@@ -503,6 +512,17 @@ public struct UserDetailView: View {
                     Text(profile.bio)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contextMenu {
+                            Button {
+                                UIPasteboard.general.string = profile.bio
+                                appState.showToast("已复制签名")
+                            } label: {
+                                Label("复制签名", systemImage: "doc.on.doc")
+                            }
+                        }
                 }
 
                 userAttributeChips(profile)
@@ -919,7 +939,7 @@ public struct UserDetailView: View {
                     IconLinksScrollView(links: card.links)
                 }
 
-                ForEach(card.feeds) { feed in
+                ForEach(card.feeds.filter { !appState.deletedFeedIDs.contains($0.id) }) { feed in
                     FeedRowView(feed: feed)
                 }
             }

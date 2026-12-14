@@ -549,39 +549,33 @@ private struct MediaPageItemView: View {
     var body: some View {
         ZStack {
             if let gifData, (item.isGif || gifData.starts(with: [0x47, 0x49, 0x46])) {
-                AnimatedGIFView(data: gifData, contentMode: .scaleAspectFit)
-                    .ignoresSafeArea(.all)
-                    .onTapGesture(perform: onToggleControls)
+                ZoomableImageScrollView(
+                    image: loadedResult?.image,
+                    animatedGIFData: gifData,
+                    preferHDR: false,
+                    onSingleTap: onToggleControls
+                )
+                .ignoresSafeArea(.all)
             } else if let loadedResult {
                 let isHDR = !disableHDR && (loadedResult.hasHDRGainMap || item.isHdr)
-                ZStack {
-                    ZoomableImageScrollView(image: loadedResult.image, preferHDR: isHDR, onSingleTap: onToggleControls)
-                        .ignoresSafeArea(.all)
-
-                    if let liveVideoURL, showLiveVideo {
-                        LiveVideoPlayerView(
-                            videoURL: liveVideoURL,
-                            playTrigger: livePlayTrigger,
-                            isLooping: isLoopingLivePhoto,
-                            isMuted: false,
-                            onReadyToDisplay: {
-                                withAnimation(.easeIn(duration: 0.16)) {
-                                    videoReadyForDisplay = true
-                                }
-                            },
-                            onPlaybackEnded: {
-                                withAnimation(.easeOut(duration: 0.25)) {
-                                    videoReadyForDisplay = false
-                                    showLiveVideo = false
-                                }
-                                onLivePlayingChanged(false)
-                            }
-                        )
-                        .opacity(videoReadyForDisplay ? 1 : 0)
-                        .allowsHitTesting(false)
-                        .ignoresSafeArea(.all)
+                ZoomableImageScrollView(
+                    image: loadedResult.image,
+                    preferHDR: isHDR,
+                    liveVideoURL: liveVideoURL,
+                    showLiveVideo: showLiveVideo,
+                    livePlayTrigger: livePlayTrigger,
+                    isLoopingLivePhoto: isLoopingLivePhoto,
+                    onSingleTap: onToggleControls,
+                    onLiveReadyToDisplay: {
+                        videoReadyForDisplay = true
+                    },
+                    onLivePlaybackEnded: {
+                        videoReadyForDisplay = false
+                        showLiveVideo = false
+                        onLivePlayingChanged(false)
                     }
-                }
+                )
+                .ignoresSafeArea(.all)
             } else if didFail {
                 VStack(spacing: 12) {
                     Image(systemName: "photo")
@@ -590,10 +584,15 @@ private struct MediaPageItemView: View {
                     Text("图片加载失败")
                         .foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
                 .onTapGesture(perform: onToggleControls)
             } else {
                 ProgressView()
                     .tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onToggleControls)
             }
         }
         .ignoresSafeArea(.all)

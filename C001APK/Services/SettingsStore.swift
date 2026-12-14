@@ -2,6 +2,7 @@ import CoolapkKit
 import Foundation
 import Observation
 import SwiftUI
+import UIKit
 
 public enum AppearanceMode: Int, CaseIterable, Codable, Identifiable, Sendable {
     case system = 0
@@ -70,6 +71,8 @@ public enum FollowStorageMode: Int, CaseIterable, Codable, Identifiable, Sendabl
 }
 
 public struct BrandPreset: Identifiable, Sendable {
+    public static let customID = -1
+
     public let id: Int
     public let name: String
     public let color: Color
@@ -85,6 +88,50 @@ public struct BrandPreset: Identifiable, Sendable {
     ]
 }
 
+public struct CustomThemeColorRGB: Codable, Equatable, Sendable {
+    public var red: Double
+    public var green: Double
+    public var blue: Double
+
+    public static let defaultCoolapkGreen = CustomThemeColorRGB(
+        red: 0.059,
+        green: 0.722,
+        blue: 0.376
+    )
+
+    public init(red: Double, green: Double, blue: Double) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    public init(color: Color) {
+        let uiColor = UIColor(color)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        if uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            self.red = Double(r)
+            self.green = Double(g)
+            self.blue = Double(b)
+        } else if let space = CGColorSpace(name: CGColorSpace.extendedSRGB),
+                  let converted = uiColor.cgColor.converted(to: space, intent: .defaultIntent, options: nil),
+                  let components = converted.components,
+                  components.count >= 3 {
+            self.red = Double(components[0])
+            self.green = Double(components[1])
+            self.blue = Double(components[2])
+        } else {
+            self = .defaultCoolapkGreen
+        }
+    }
+
+    public var color: Color {
+        Color(.sRGB, red: red, green: green, blue: blue, opacity: 1)
+    }
+}
+
 @MainActor
 @Observable
 public final class SettingsStore {
@@ -95,6 +142,16 @@ public final class SettingsStore {
     }
     public var brandPresetIndex: Int {
         didSet { defaults.set(brandPresetIndex, forKey: "settings.brandPresetIndex") }
+    }
+    public var customAccentColorRGB: CustomThemeColorRGB {
+        didSet {
+            if let data = try? JSONEncoder().encode(customAccentColorRGB) {
+                defaults.set(data, forKey: "settings.customAccentColor")
+            }
+        }
+    }
+    public var autoMinimizeTabBarOnScroll: Bool {
+        didSet { defaults.set(autoMinimizeTabBarOnScroll, forKey: "settings.autoMinimizeTabBarOnScroll") }
     }
     public var homeTabConfig: HomeTabConfiguration {
         didSet {
@@ -223,13 +280,28 @@ public final class SettingsStore {
         didSet { defaults.set(szlmAcquisitionAttempts.map(\.timeIntervalSince1970), forKey: "settings.szlmAcquisitionAttempts") }
     }
 
+    public var customAccentColor: Color {
+        get { customAccentColorRGB.color }
+        set { customAccentColorRGB = CustomThemeColorRGB(color: newValue) }
+    }
+
     public var accentColor: Color {
-        BrandPreset.presets.first { $0.id == brandPresetIndex }?.color ?? BrandPreset.presets[0].color
+        if brandPresetIndex == BrandPreset.customID {
+            return customAccentColorRGB.color
+        }
+        return BrandPreset.presets.first { $0.id == brandPresetIndex }?.color ?? BrandPreset.presets[0].color
     }
 
     public init() {
         self.appearanceMode = AppearanceMode(rawValue: defaults.integer(forKey: "settings.appearanceMode")) ?? .system
         self.brandPresetIndex = defaults.integer(forKey: "settings.brandPresetIndex")
+        if let colorData = defaults.data(forKey: "settings.customAccentColor"),
+           let decodedColor = try? JSONDecoder().decode(CustomThemeColorRGB.self, from: colorData) {
+            self.customAccentColorRGB = decodedColor
+        } else {
+            self.customAccentColorRGB = .defaultCoolapkGreen
+        }
+        self.autoMinimizeTabBarOnScroll = defaults.object(forKey: "settings.autoMinimizeTabBarOnScroll") as? Bool ?? true
 
         if let tabData = defaults.data(forKey: "settings.homeTabConfig"),
            let decodedTabs = try? JSONDecoder().decode(HomeTabConfiguration.self, from: tabData) {

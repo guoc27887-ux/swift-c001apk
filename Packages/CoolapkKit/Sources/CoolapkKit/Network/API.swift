@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ImageIO)
+import ImageIO
+#endif
 
 public enum API: Sendable {
     private static var client: CoolapkClient { CoolapkClient.shared }
@@ -1393,34 +1396,70 @@ public enum API: Sendable {
 
     // MARK: - Feed Detail & Replies
 
-    public static func feedDetail(id: String, allowPublicFallback: Bool = true) async throws -> FeedItem {
+    public static func feedDetail(
+        id: String,
+        allowPublicFallback: Bool = true,
+        allowReplyResolution: Bool = false
+    ) async throws -> FeedItem {
+        let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, cleanID != "0", !cleanID.hasPrefix("deleted-") else {
+            throw APIError.message("该动态已被删除或不存在")
+        }
         do {
-            let json = try await client.get("/v6/feed/detail", ["id": id, "withSubTabFeedCard": "1"], clearProofOnCaptcha: !allowPublicFallback)
+            let json = try await client.get("/v6/feed/detail", ["id": cleanID, "withSubTabFeedCard": "1"], clearProofOnCaptcha: !allowPublicFallback)
             let data = json.data
+            guard data.exists, data.isObject, !FeedItem.indicatesDeletedOrUnavailable(json: data) else {
+                throw APIError.message("该动态已被删除或不存在")
+            }
             let entityType = data.entityType.string.lowercased()
             let parentFID = [data.fid.identifier, data.feed_id.identifier, data.feedId.identifier]
-                .first { !$0.isEmpty && $0 != "0" && $0 != id }
-            if (entityType == "feed_reply" || entityType == "reply"),
-               let parentFID,
-               let parentJSON = try? await client.get("/v6/feed/detail", ["id": parentFID, "withSubTabFeedCard": "1"], clearProofOnCaptcha: false),
-               parentJSON.data.isObject,
-               !parentJSON.data.id.identifier.isEmpty {
+                .first { !$0.isEmpty && $0 != "0" && $0 != cleanID }
+            if (entityType == "feed_reply" || entityType == "reply") {
+                guard allowReplyResolution,
+                      let parentFID,
+                      let parentJSON = try? await client.get("/v6/feed/detail", ["id": parentFID, "withSubTabFeedCard": "1"], clearProofOnCaptcha: false),
+                      parentJSON.data.isObject,
+                      !FeedItem.indicatesDeletedOrUnavailable(json: parentJSON.data),
+                      !parentJSON.data.id.identifier.isEmpty else {
+                    throw APIError.message("该动态已被删除或不存在")
+                }
                 var parentItem = FeedItem(json: parentJSON.data)
+                guard !parentItem.isDeleted, !parentItem.effectiveFeedID.isEmpty else {
+                    throw APIError.message("该动态已被删除或不存在")
+                }
                 await enrichSubTabPriceIfNeeded(&parentItem, rawJSON: parentJSON.data)
                 return parentItem
             }
             var item = FeedItem(json: data)
+            let returnedID = item.effectiveFeedID
+            guard !item.isDeleted,
+                  !returnedID.isEmpty,
+                  (item.id == cleanID || returnedID == cleanID) else {
+                throw APIError.message("该动态已被删除或不存在")
+            }
             await enrichSubTabPriceIfNeeded(&item, rawJSON: data)
             return item
         } catch let error as APIError {
-            // If `id` came from a notification reply link (`feed_reply` ID rather than top-level `feed` ID),
-            // `/v6/feed/detail` returns "无法访问该数据". Probe replyDetail / replyList to resolve the parent `fid`.
-            if let resolvedFromReply = await resolveFeedFromReplyIDIfPossible(replyID: id, allowPublicFallback: allowPublicFallback) {
+            // Only probe replyDetail / replyList when explicitly triggered from a reply notification,
+            // so a deleted feed ID can never collide with an unrelated reply ID in dy_feed_reply.
+            if allowReplyResolution,
+               let resolvedFromReply = await resolveFeedFromReplyIDIfPossible(replyID: cleanID, allowPublicFallback: allowPublicFallback),
+               !resolvedFromReply.isDeleted,
+               !resolvedFromReply.effectiveFeedID.isEmpty {
                 return resolvedFromReply
             }
-            if allowPublicFallback {
-                if let pub = try? await client.publicFeedJSON(id: id) {
-                    return FeedItem(json: pub.data)
+            let alreadyExplicitDeleted: Bool = {
+                guard case let .message(msg) = error else { return false }
+                return msg.contains("已删除") || msg.contains("不存在")
+            }()
+            if allowPublicFallback && !alreadyExplicitDeleted {
+                if let pub = try? await client.publicFeedJSON(id: cleanID) {
+                    let pubItem = FeedItem(json: pub.data)
+                    if !pubItem.isDeleted,
+                       !pubItem.effectiveFeedID.isEmpty,
+                       (pubItem.id == cleanID || pubItem.effectiveFeedID == cleanID) {
+                        return pubItem
+                    }
                 }
             }
             throw error
@@ -1615,7 +1654,9 @@ public enum API: Sendable {
     }
 
     public static func postReply(targetID: String, message: String, isReply: Bool = false, pictures: [String] = []) async throws -> String {
-        var form: [String: String] = ["message": message]
+        let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedMessage = (trimmedMessage.isEmpty && !pictures.isEmpty) ? "[图片]" : message
+        var form: [String: String] = ["message": resolvedMessage]
         if !pictures.isEmpty {
             form["pic"] = pictures.joined(separator: ",")
         }
@@ -1627,11 +1668,30 @@ public enum API: Sendable {
     }
 
     public static func deleteReply(id: String) async throws {
-        _ = try await client.post("/v6/feed/deleteReply", ["id": id])
+        let json = try await client.post("/v6/feed/deleteReply", [:], query: ["id": id])
+        try assertMutationSucceeded(json, fallbackMessage: "删除评论失败")
     }
 
     public static func deleteFeed(id: String) async throws {
-        _ = try await client.post("/v6/feed/delete", ["id": id])
+        let json = try await client.post("/v6/feed/deleteFeed", [:], query: ["id": id])
+        try assertMutationSucceeded(json, fallbackMessage: "删除动态失败")
+    }
+
+    private static func assertMutationSucceeded(_ json: JSON, fallbackMessage: String) throws {
+        let message = json.message.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        if message.contains("登录") {
+            throw APIError.unauthorized
+        }
+        if json.status.exists, json.status.int < 0 {
+            throw APIError.message(message.isEmpty ? fallbackMessage : message)
+        }
+        let hasValidData = json.data.exists && !json.data.isNull
+        if !hasValidData, !message.isEmpty, !message.contains("成功") {
+            throw APIError.message(message)
+        }
+        if !hasValidData, json.status.exists, json.status.int == 0, !message.contains("成功") {
+            throw APIError.message(message.isEmpty ? fallbackMessage : message)
+        }
     }
 
     public static func followUser(uid: String, follow: Bool) async throws {
@@ -1655,18 +1715,36 @@ public enum API: Sendable {
         _ = try await client.post("/v6/product/changeFollowStatus", ["id": id, "status": follow ? "1" : "0"])
     }
 
-    public static func uploadImage(data: Data, filename: String) async throws -> String {
-        let json = try await client.upload(
-            path: "/v6/feed/uploadImage?fieldName=picFile&uploadDir=feed",
-            fieldName: "picFile",
+    public static func uploadImage(
+        data: Data,
+        filename: String,
+        mimeType: String = "image/jpeg",
+        resolution: String = ""
+    ) async throws -> String {
+        let resolvedResolution = resolution.isEmpty ? inferImageResolution(from: data) : resolution
+        return try await client.uploadImageToOSS(
+            data: data,
             filename: filename,
-            data: data
+            mimeType: mimeType,
+            resolution: resolvedResolution,
+            bucket: "image",
+            dir: "feed",
+            toUID: "",
+            returnFullURL: true
         )
-        let link = json.data.string
-        guard !link.isEmpty else {
-            throw APIError.message(json.message.string.isEmpty ? "图片上传失败" : json.message.string)
+    }
+
+    private static func inferImageResolution(from data: Data) -> String {
+        #if canImport(ImageIO)
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = props[kCGImagePropertyPixelWidth] as? Int,
+           let height = props[kCGImagePropertyPixelHeight] as? Int,
+           width > 0, height > 0 {
+            return "\(width)x\(height)"
         }
-        return link
+        #endif
+        return "0x0"
     }
 
     public static func createFeed(
@@ -1684,8 +1762,10 @@ public enum API: Sendable {
             "publish_status": publishStatus
         ]
         if !pictures.isEmpty {
-            form["pics"] = pictures.joined(separator: ",")
-            form["picArr"] = pictures.joined(separator: ",")
+            let joined = pictures.joined(separator: ",")
+            form["pic"] = joined
+            form["pics"] = joined
+            form["picArr"] = joined
         }
         if !subTabID.isEmpty, !subTabData.isEmpty {
             form["tsubid"] = subTabID
