@@ -1042,12 +1042,12 @@ public struct ChatThreadView: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                         .legacyGlass(.regular.interactive(), in: .circle)
-                        .foregroundStyle(showEmojiPanel ? Color.accentColor : Color.primary)
+                        .foregroundStyle(showEmojiPanel ? appState.settings.accentColor : Color.primary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("选择表情")
                 .popover(isPresented: $showEmojiPanel, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
-                    EmojiPickerView(width: 316, height: 276) { name in
+                    EmojiPickerView(width: 316, height: 276, accentColor: appState.settings.accentColor) { name in
                         composerEditorController.insert(name)
                     }
                     .presentationCompactAdaptation(.popover)
